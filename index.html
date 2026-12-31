@@ -213,6 +213,8 @@ details.card[open] summary{margin-bottom:10px}
 .empty{text-align:center;padding:26px 16px;color:var(--muted)}
 .stok-row{display:flex;justify-content:space-between;gap:10px;align-items:center}
 .stok-row>span:first-child{min-width:0}
+.new-tag{display:inline-block;background:#1E8E4E;color:#fff;font:700 11px/1 var(--display);letter-spacing:.04em;padding:4px 7px;border-radius:7px;margin-right:6px;vertical-align:1px}
+.stok-row.is-new{border-left:4px solid #1E8E4E}
 .qty-end{text-align:right;flex:none;font-size:12px;color:var(--muted);font-weight:700;line-height:1.15}
 .qty-end b{display:block;font:700 18px var(--display);color:var(--ink);font-variant-numeric:tabular-nums}
 .qty-end.neg b{color:var(--bad)}
@@ -446,7 +448,7 @@ const assets = {
 
 /* impor data lama; aman diulang, yang sudah ada dilewati */
 async function importData(data, onProgress) {
-  if (!data || data.app !== 'catat-bahan') throw new Error('File ini bukan data Catat Bahan.');
+  if (!data || !['catat-bahan', 'catat-bahan-2'].includes(data.app)) throw new Error('File ini bukan data Catat Bahan.');
   await loadBase();
   holdReload = true;
   try {
@@ -474,9 +476,16 @@ async function importData(data, onProgress) {
       Object.keys(data.settings).filter(k => !have.settingKeys.includes(k) && k !== 'logoL' && k !== 'logoR').forEach(k => { add[k] = data.settings[k]; });
       if (Object.keys(add).length) await run('apiUpdate', 'settings', 'main', add);
     }
+    // Ganti isi baris yang sudah ada, hanya bila masih persis seperti impor sebelumnya (belum diubah pengguna).
+    const swap = (data.ganti || []).filter(g => {
+      const now = have[g.coll].includes(g.id) && base[g.coll].get(g.id);
+      return now && Object.keys(g.jika).every(k => String(now[k]) === String(g.jika[k]));
+    });
+    for (const g of swap) await run('apiSet', g.coll, g.id, g.data);
     const stokNew = fresh(data.stok, have.stok);
     await many('stok', stokNew);
-    await many('masuk', fresh(data.masuk, have.masuk));
+    const masukNew = fresh(data.masuk, have.masuk);
+    await many('masuk', masukNew);
     // Hubungan bahan ↔ stok hanya diisi untuk bahan yang belum pernah dihubungkan.
     const linksTodo = Object.entries(data.links || {}).filter(([id]) => (have.materials.includes(id) || (data.materials || []).some(m => m.id === id)) && !have.linked.includes(id));
     for (const [id, link] of linksTodo) await run('apiUpdate', 'materials', id, link);
@@ -498,7 +507,7 @@ async function importData(data, onProgress) {
     if (failed) throw new Error(`Terhenti di ${added} dari ${total} kegiatan.`);
     for (const r of data.renames || []) await run('apiRenameUnit', r.name, r.from, r.to);
     await reload();
-    return { added, skipped, stok: stokNew.length, links: linksTodo.length, month: data.month };
+    return { added, skipped, stok: stokNew.length, masuk: masukNew.length, diganti: swap.length, links: linksTodo.length, month: data.month };
   } finally {
     holdReload = false;
   }
@@ -1013,7 +1022,21 @@ function renderPicker(q) {
   const frequent = q ? [] : list.filter(m => used[m.name + '|' + m.unit]).sort((a, b) => used[b.name + '|' + b.unit] - used[a.name + '|' + a.unit]).slice(0, 8);
   el.innerHTML = (frequent.length ? `<span class="lbl">Sering dipakai</span><div class="chips">${frequent.map(m => `<button class="chip" data-act="add-mat" data-v="${esc(m.id)}">${esc(m.name)}</button>`).join('')}</div><span class="lbl">Semua bahan</span>` : '')
     + (list.map(m => { const k = pickInfo(m); return `<button class="mat" data-act="add-mat" data-v="${esc(m.id)}" ${k && k.out ? 'aria-disabled="true"' : ''}><span>${esc(m.name)}${k ? `<span class="sub ${k.out ? 'out' : ''}">${k.out ? 'Stok habis' : `${esc(k.s.ta || 'tanpa TA')} · sisa ${fmtQ4(k.left)} ${esc(k.s.satuan)}`}</span>` : ''}</span><span class="muted">${esc(m.unit)}</span></button>`; }).join('')
-      || `<p class="muted" style="padding:12px 0">${S.loaded.mat ? 'Tidak ada. Tambahkan sebagai bahan baru di bawah.' : 'Mengambil daftar bahan…'}</p>`);
+      || (stokPick(term) ? '' : `<p class="muted" style="padding:12px 0">${S.loaded.mat ? 'Tidak ada. Tambahkan sebagai bahan baru di bawah.' : 'Mengambil daftar bahan…'}</p>`))
+    + stokPick(term);
+}
+// Barang di stok gudang yang belum punya bahan lapangan: bisa langsung dipilih.
+const shortName = n => String(n).split(/\s+Spesifikasi\b/i)[0].replace(/[:\s]+$/, '').trim();
+function stokPick(term) {
+  if (term.length < 2 || !S.stok.length) return '';
+  const linked = new Set(S.materials.map(m => m.stok).filter(Boolean));
+  const left = S.sisa && S.sisa.map;
+  const list = S.stok.filter(st => !linked.has(st.id) && [st.nama, st.kode, st.ta].join(' ').toLowerCase().includes(term)).slice(0, 6);
+  if (!list.length) return '';
+  return `<span class="lbl">Dari stok gudang</span>` + list.map(st => {
+    const sisa = left && st.id in left ? left[st.id] : null, out = sisa !== null && sisa <= 1e-9;
+    return `<button class="mat" data-act="add-stok-mat" data-v="${esc(st.id)}" ${out ? 'aria-disabled="true"' : ''}><span>${esc(shortName(st.nama))}<span class="sub ${out ? 'out' : ''}">${out ? 'Stok habis' : `${esc(st.ta || 'tanpa TA')}${sisa !== null ? ` · sisa ${fmtQ4(sisa)} ${esc(st.satuan)}` : ''}`}</span></span><span class="muted">${esc(st.satuan)}</span></button>`;
+  }).join('');
 }
 async function addMaterial(name, unit) {
   const same = S.materials.find(m => m.name.toLowerCase() === name.toLowerCase() && m.unit.toLowerCase() === unit.toLowerCase());
@@ -1661,7 +1684,7 @@ VIEWS.atur = () => {
       ${field('kop1', 'Kop baris 1')}${field('kop2', 'Kop baris 2')}${field('bidang', 'Nama bidang di atas tabel', 2)}${field('judulApbd', 'Judul formulir APBD')}${field('judulNon', 'Judul formulir Non-APBD')}${field('nomor', 'Baris nomor')}${field('judulLampiran', 'Judul lampiran foto')}${field('kota', 'Kota pada tanggal')}${field('skpd', 'Laporan persediaan: baris SKPD', 2)}${field('judulPersediaan', 'Laporan persediaan: judul')}${field('kelompokNo', 'Laporan persediaan: nomor kelompok (mis. IV)')}${field('kelompok', 'Laporan persediaan: nama kelompok (mis. PSUK)')}${save}</details>
     <details class="card"><summary>Logo</summary><div class="row" style="justify-content:space-around">${logo('logoL', 'logo kiri')}${logo('logoR', 'logo kanan')}</div></details>
     ${dataCard()}
-    <section class="card"><h3>Sambungan aplikasi</h3><p class="small muted">Tersambung ke Web App Google Apps Script Anda.</p><button class="btn plain" style="margin-top:10px" data-act="api-disconnect">Putuskan sambungan</button><p class="small muted" style="margin-top:10px">Versi 2026.12.31-1</p></section>
+    <section class="card"><h3>Sambungan aplikasi</h3><p class="small muted">Tersambung ke Web App Google Apps Script Anda.</p><button class="btn plain" style="margin-top:10px" data-act="api-disconnect">Putuskan sambungan</button><p class="small muted" style="margin-top:10px">Versi 2027.01.01-3</p></section>
     <section class="card"><h3>Impor data lama</h3><p class="small muted">Pilih file data (.json), misalnya data Desember 2026. Catatan yang sudah ada tidak digandakan.</p>
       <label class="btn ghost filebtn" style="margin-top:10px">Pilih file data<input type="file" accept=".json,application/json" id="f-import"></label><div id="imp-prog"></div></section>`;
 };
@@ -1702,7 +1725,7 @@ async function runImport(file) {
     if (r.month) watchMonth(r.month);
     S.print = null;
     render();
-    openSheet('', `${cone()}<br><div class="stamp">SELESAI</div><p class="muted">${r.added} kegiatan ditambahkan${r.skipped ? `, ${r.skipped} sudah ada` : ''}.</p><button class="btn primary" data-act="done">Lihat beranda</button>`, 'party');
+    openSheet('', `${cone()}<br><div class="stamp">SELESAI</div><p class="muted">${r.added || r.skipped ? `${r.added} kegiatan ditambahkan${r.skipped ? `, ${r.skipped} sudah ada` : ''}. ` : ''}${r.stok || r.masuk || r.diganti ? `${r.stok} barang stok dan ${r.masuk} bahan masuk ditambahkan${r.diganti ? ', data cat diperbarui per warna' : ''}.` : r.added ? '' : 'Tidak ada data baru, semuanya sudah ada.'}</p><button class="btn primary" data-act="done">Lihat beranda</button>`, 'party');
     confetti();
   } catch (e) {
     console.error(e);
@@ -1840,19 +1863,26 @@ async function renderStok() {
     ${d.unlinked.length ? `<section class="card"><h3>Belum terhubung ke stok (${d.unlinked.length})</h3><p class="small muted">Bahan APBD bulan ini yang belum tahu diambil dari barang stok mana. Belum dihitung sebagai mutasi keluar.</p>${unlinkedHtml(S.stokAll ? d.unlinked : d.unlinked.slice(0, 4))}${d.unlinked.length > 4 && !S.stokAll ? `<button class="btn plain wide" style="margin-top:8px" data-act="stok-all">Lihat ${d.unlinked.length - 4} lainnya</button>` : ''}</section>` : ''}
     ${minus.length ? `<section class="card"><h3>Stok minus (${minus.length})</h3>${minus.map(r => `<button class="item" data-act="stok-item" data-v="${esc(r.s.id)}"><strong>${esc(r.s.nama)}</strong><span class="small" style="color:var(--bad)">Saldo akhir ${fmtQ4(r.akhir)} ${esc(r.s.satuan)}</span></button>`).join('')}</section>` : ''}
     <section class="card"><h3>Bahan masuk ${esc(monthName(S.month))}</h3>${masuk.length ? masuk.map(x => { const s = stokById(x.stok); return `<button class="item" data-act="masuk-edit" data-v="${esc(x.id)}"><strong>${esc(s ? s.nama : 'Barang terhapus')} <span style="color:var(--ok)">+${fmtQ4(x.q)} ${esc(s ? s.satuan : '')}</span></strong><span class="small muted">${esc(longDate(x.date))}${x.ket ? ' · ' + esc(x.ket) : ''}</span></button>`; }).join('') : '<p class="small muted">Belum ada bahan masuk bulan ini.</p>'}</section>
-    <input type="search" id="stok-q" placeholder="Cari barang, kode, atau TA" value="${esc(S.stokQ || '')}" aria-label="Cari barang stok">
-    <div class="chips" style="margin:8px 0 2px">${[['semua', 'Semua'], ['gerak', 'Bergerak bulan ini'], ['ada', 'Masih ada'], ['habis', 'Habis']].map(([v, t]) => `<button class="chip" data-act="stok-filter" data-v="${v}" aria-pressed="${(S.stokF || 'semua') === v}">${t}</button>`).join('')}</div>
+    <input type="search" id="stok-q" placeholder="Cari barang, TA, CV, atau BAST" value="${esc(S.stokQ || '')}" aria-label="Cari barang stok">
+    <div class="chips" style="margin:8px 0 2px">${[['semua', 'Semua'], ...(d.rows.some(isNewStok) ? [['baru', `Baru (${d.rows.filter(isNewStok).length})`]] : []), ['gerak', 'Bergerak bulan ini'], ['ada', 'Masih ada'], ['habis', 'Habis']].map(([v, t]) => `<button class="chip" data-act="stok-filter" data-v="${v}" aria-pressed="${(S.stokF || 'semua') === v}">${t}</button>`).join('')}</div>
     <div id="stok-list"></div><button class="btn ghost" style="margin-top:10px" data-act="stok-edit" data-v="">${icon('plus', 20)} Barang baru</button>`;
   renderStokList();
 }
+// Barang baru = tanpa saldo awal pencatatan, dan pertama kali masuk di bulan yang dibuka atau bulan sebelumnya.
+const isNewStok = r => {
+  if (+r.s.awal) return false;
+  const first = S.masuk.filter(x => x.stok === r.s.id).map(x => x.ym).sort()[0];
+  return !!first && (first === S.month || first === shiftMonth(S.month, -1));
+};
+const masukNote = id => uniq(S.masuk.filter(x => x.stok === id && x.ym <= S.month).map(x => x.ket).filter(Boolean)).join('; ');
 function renderStokList() {
   const el = $('#stok-list'), d = stokLast;
   if (!el || !d) return;
-  const q = (S.stokQ || '').trim().toLowerCase(), f = S.stokF || 'semua';
-  const rows = d.rows.filter(r => (!q || [r.s.nama, r.s.kode, r.s.ta, r.s.spek].join(' ').toLowerCase().includes(q))
-    && (f === 'semua' || (f === 'gerak' && (r.masuk || r.keluar)) || (f === 'ada' && r.akhir > 0) || (f === 'habis' && r.akhir <= 0)));
-  el.innerHTML = rows.slice(0, 200).map(r => `<button class="item stok-row" data-act="stok-item" data-v="${esc(r.s.id)}">
-      <span><strong>${esc(r.s.nama)}</strong><span class="small muted">${esc([r.s.kode, r.s.ta].filter(Boolean).join(' · '))}${r.masuk || r.keluar ? ` · awal ${fmtQ4(r.awal)}${r.masuk ? ` <b style="color:var(--ok)">+${fmtQ4(r.masuk)}</b>` : ''}${r.keluar ? ` <b style="color:var(--non)">−${fmtQ4(r.keluar)}</b>` : ''}` : ''}</span></span>
+  const q = (S.stokQ || '').trim().toLowerCase(), f = S.stokF === 'baru' && !d.rows.some(isNewStok) ? 'semua' : S.stokF || 'semua';
+  const rows = d.rows.filter(r => (!q || [r.s.nama, r.s.kode, r.s.ta, r.s.spek, masukNote(r.s.id)].join(' ').toLowerCase().includes(q))
+    && (f === 'semua' || (f === 'baru' && isNewStok(r)) || (f === 'gerak' && (r.masuk || r.keluar)) || (f === 'ada' && r.akhir > 0) || (f === 'habis' && r.akhir <= 0)));
+  el.innerHTML = rows.slice(0, 200).map(r => `<button class="item stok-row ${isNewStok(r) ? 'is-new' : ''}" data-act="stok-item" data-v="${esc(r.s.id)}">
+      <span><strong>${isNewStok(r) ? '<span class="new-tag">BARU</span>' : ''}${esc(r.s.nama)}</strong><span class="small muted">${esc([r.s.kode, r.s.ta].filter(Boolean).join(' · '))}${r.masuk || r.keluar ? ` · awal ${fmtQ4(r.awal)}${r.masuk ? ` <b style="color:var(--ok)">+${fmtQ4(r.masuk)}</b>` : ''}${r.keluar ? ` <b style="color:var(--non)">−${fmtQ4(r.keluar)}</b>` : ''}` : ''}</span>${isNewStok(r) && masukNote(r.s.id) ? `<span class="small muted" style="display:block">${esc(masukNote(r.s.id))}</span>` : ''}</span>
       <span class="qty-end ${r.akhir < 0 ? 'neg' : ''}"><b>${fmtQ4(r.akhir)}</b>${esc(r.s.satuan)}</span></button>`).join('')
     || '<div class="empty"><p>Tidak ada yang cocok.</p></div>';
 }
@@ -2111,6 +2141,31 @@ const ACTIONS = {
     if (k && k.out) return notice(`${esc(m.name)}: stok habis`, `${esc(k.s.nama)} (${esc(k.s.ta || 'tanpa TA')}) tersisa ${fmtQ4(k.left)} ${esc(k.s.satuan)}. Catat bahan masuk dulu, atau pilih bahan lain.`, true);
     addLine(m);
     if (k) notice(`Ambil dari ${esc(k.s.ta || 'stok tanpa TA')}`, `${esc(k.s.nama)} · sisa <b>${fmtQ4(k.left)} ${esc(k.s.satuan)}</b>${k.f !== 1 ? ` (1 ${esc(m.unit)} = ${esc(fmtFactor(k.f))} ${esc(k.s.satuan)})` : ''}`);
+  },
+  'add-stok-mat': async el => {
+    const st = stokById(el.dataset.v);
+    if (!st) return;
+    const sisa = S.sisa && st.id in S.sisa.map ? S.sisa.map[st.id] : null;
+    if (S.draft.cat === 'apbd' && sisa !== null && sisa <= 1e-9) return notice(`${esc(shortName(st.nama))}: stok habis`, `${esc(st.ta || 'Stok')} tersisa 0 ${esc(st.satuan)}. Catat bahan masuk dulu.`, true);
+    el.disabled = true;
+    try {
+      // Nama harus unik per satuan: barang bernama sama dari pengadaan lain diberi pembeda.
+      const taken = n => S.materials.some(x => x.stok && x.stok !== st.id && x.name.toLowerCase() === n.toLowerCase() && x.unit.toLowerCase() === String(st.satuan).toLowerCase());
+      const base = shortName(st.nama), full = st.nama.replace(/\s*Spesifikasi\s*:?\s*/i, ' ').trim();
+      const name = [base, `${base} (${st.ta || 'tanpa TA'})`, full, `${full} (${fmtMoney(st.harga)})`].find(n => !taken(n)) || full;
+      // Pakai bahan buatan sendiri yang namanya sama bila ada, supaya tidak dobel.
+      let m = S.materials.find(x => !x.stok && x.name.toLowerCase() === name.toLowerCase() && x.unit.toLowerCase() === String(st.satuan).toLowerCase());
+      if (m) { await write(() => S.db.doc('materials/' + m.id).update({ stok: st.id, faktor: 1, luar: '' })); m = { ...m, stok: st.id, faktor: 1 }; }
+      else {
+        const data = { name, unit: st.satuan, note: '', order: 1 + Math.max(0, ...S.materials.map(x => x.order || 0)), stok: st.id, faktor: 1 };
+        const ref = S.db.collection('materials').doc();
+        await write(() => ref.set(data));
+        m = { ...data, id: ref.id };
+      }
+      if (!S.materials.some(x => x.id === m.id)) S.materials.push(m); else S.materials = S.materials.map(x => (x.id === m.id ? m : x));
+      addLine(m);
+      if (S.draft.cat === 'apbd') notice(`Ambil dari ${esc(st.ta || 'stok tanpa TA')}`, `${esc(st.nama)}${sisa !== null ? ` · sisa <b>${fmtQ4(sisa)} ${esc(st.satuan)}</b>` : ''}`);
+    } catch (e) { console.error(e); toast('Bahan belum tersimpan. Coba lagi.'); el.disabled = false; }
   },
   'mat-add-use': async () => {
     const name = $('#nm-name').value.trim(), unit = $('#nm-unit').value.trim();

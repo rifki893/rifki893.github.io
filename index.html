@@ -448,17 +448,17 @@ const assets = {
 
 /* impor data lama; aman diulang, yang sudah ada dilewati */
 async function importData(data, onProgress) {
-  if (!data || !['catat-bahan', 'catat-bahan-2'].includes(data.app)) throw new Error('File ini bukan data Catat Bahan.');
+  if (!data || !['catat-bahan', 'catat-bahan-2', 'catat-bahan-3'].includes(data.app)) throw new Error('File ini bukan data Catat Bahan.');
   await loadBase();
   holdReload = true;
   try {
     const have = await run('apiIds');
     const upload = async key => {
-      const url = (data.photos || {})[key];
+      const url = data.foto ? await data.foto(key) : (data.photos || {})[key];
       if (!url) return '';
       const [head, body] = url.split(',');
       const res = await run('apiUpload', body, head.slice(5, head.indexOf(';')));
-      memory.set('f:' + res.id, url);
+      if (!data.foto) memory.set('f:' + res.id, url);
       return res.id;
     };
     const many = async (coll, docs) => { for (let i = 0; i < docs.length; i += 60) await run('apiSetMany', coll, docs.slice(i, i + 60)); };
@@ -484,6 +484,9 @@ async function importData(data, onProgress) {
     for (const g of swap) await run('apiSet', g.coll, g.id, g.data);
     const stokNew = fresh(data.stok, have.stok);
     await many('stok', stokNew);
+    // Riwayat saldo bulan-bulan sebelum pencatatan (dari rekap Excel), disimpan di Pengaturan; saldo awal stok tidak disentuh.
+    const lalu = Object.keys(data.lalu || {}).filter(id => (((base.settings || {}).lalu) || {})[id] !== data.lalu[id]);
+    if (lalu.length) await run('apiUpdate', 'settings', 'main', { lalu: { ...((base.settings || {}).lalu), ...data.lalu } });
     const masukNew = fresh(data.masuk, have.masuk);
     await many('masuk', masukNew);
     // Hubungan bahan ↔ stok hanya diisi untuk bahan yang belum pernah dihubungkan.
@@ -493,21 +496,22 @@ async function importData(data, onProgress) {
     const total = todo.length, skipped = (data.jobs || []).length - total;
     let added = 0, failed = null;
     onProgress(0, total);
-    await Promise.all([1, 2, 3].map(async () => {
-      while (todo.length && !failed) {
-        const { id, ...job } = todo.shift();
-        try {
-          const photos = [];
-          for (const ph of job.photos || []) photos.push({ ...ph, asset: await upload(ph.asset) });
-          await run('apiSet', 'jobs', id, { ...job, photos });
-          onProgress(++added, total);
-        } catch (e) { failed = e; }
-      }
-    }));
+    // Per 8 kegiatan: foto diunggah 3 sekaligus, lalu kegiatannya disimpan sekali jalan (hemat jatah Apps Script).
+    while (todo.length && !failed) {
+      const batch = todo.splice(0, 8).map(j => ({ job: j, photos: (j.photos || []).map(ph => ({ ...ph })) }));
+      const queue = batch.flatMap(b => b.photos);
+      try {
+        const send = async () => { while (queue.length && !failed) { const ph = queue.shift(); try { ph.asset = await upload(ph.asset); } catch (e) { failed = e; } } };
+        await Promise.all([send(), send(), send()]);
+        if (failed) break;
+        await run('apiSetMany', 'jobs', batch.map(({ job: { id, ...job }, photos }) => ({ id, data: { ...job, photos } })));
+        added += batch.length; onProgress(added, total);
+      } catch (e) { failed = e; }
+    }
     if (failed) throw new Error(`Terhenti di ${added} dari ${total} kegiatan.`);
     for (const r of data.renames || []) await run('apiRenameUnit', r.name, r.from, r.to);
     await reload();
-    return { added, skipped, stok: stokNew.length, masuk: masukNew.length, diganti: swap.length, links: linksTodo.length, month: data.month };
+    return { added, skipped, stok: stokNew.length, masuk: masukNew.length, diganti: swap.length, lalu: lalu.length, links: linksTodo.length, month: data.month };
   } finally {
     holdReload = false;
   }
@@ -837,7 +841,7 @@ VIEWS.beranda = () => {
 };
 const jobCard = (j, withThumbs = true) => `<button class="item" data-act="edit" data-v="${esc(j.id)}">
   <strong><span class="badge ${j.cat}">${catName(j.cat)}</span> ${esc(j.uraian || 'Tanpa uraian')}</strong>
-  <span class="small muted">${j.tim ? `Tim ${esc(j.tim)} · ` : ''}${esc(j.lines.map(l => `${l.m} ${fmtQty(l.q)} ${l.u}`).join(' · '))}</span>
+  <span class="small muted">${j.tim ? `Tim ${esc(j.tim)} · ` : ''}${j.lines.map(l => +l.q ? esc(`${l.m} ${fmtQty(l.q)} ${l.u}`) : `${esc(l.m)} <b style="color:var(--bad)">volume belum diisi</b>`).join(' · ')}</span>
   ${withThumbs && (j.photos || []).length ? `<span class="thumbs">${j.photos.slice(0, 5).map(p => `<img ${imgAttr(p.asset, true)} alt="">`).join('')}</span>` : ''}</button>`;
 function openDay(date) {
   const jobs = S.jobs.filter(j => j.date === date);
@@ -918,6 +922,7 @@ async function refreshSisa() {
   try {
     const sd = await stokData(ym);
     if (run !== sisaRun) return;
+    if (sd.kunci) { S.sisa = null; updateStokHints(); return; }
     const map = {};
     sd.rows.forEach(r => { map[r.s.id] = r.akhir; });
     const origYm = d.orig ? d.orig.date.slice(0, 7) : ym;
@@ -1334,10 +1339,10 @@ function drawCells(doc, y, h, lines, cols, align) {
 }
 function formRows(jobs) {
   let no = 0; const rows = [];
-  jobs.forEach(j => j.lines.forEach((l, i) => {
+  jobs.forEach(j => (j.lines.length ? j.lines : [{ m: '', u: '', q: '', ket: '' }]).forEach((l, i) => {
     const first = i === 0;
     if (first && j.uraian) no++;
-    rows.push([first && j.uraian ? no : '', first ? j.uraian : '', first ? j.lokasi : '', j.tim, l.m, fmtQty(l.q), l.u, l.ket]);
+    rows.push([first && j.uraian ? no : '', first ? j.uraian : '', first ? j.lokasi : '', j.tim, l.m, l.m && +l.q ? fmtQty(l.q) : '', l.u, l.ket]);
   }));
   return rows;
 }
@@ -1631,7 +1636,7 @@ function xlData(wb, jobs, days) {
   head.forEach((h, i) => xlCell(ws, ws.getCell(1, i + 1).address, h, { bold: true, fill: '#D9D9D9' }));
   let r = 2;
   jobs.forEach(j => j.lines.forEach(l => {
-    [fromISO(j.date), catName(j.cat), j.uraian, j.lokasi, j.tim, l.m, +l.q, l.u, l.ket, pemName((days[`${j.date}_${j.cat}`] || {}).pemohon)]
+    [fromISO(j.date), catName(j.cat), j.uraian, j.lokasi, j.tim, l.m, +l.q || '', l.u, l.ket, pemName((days[`${j.date}_${j.cat}`] || {}).pemohon)]
       .forEach((v, k) => xlCell(ws, ws.getCell(r, k + 1).address, v, { h: [2, 3, 5, 8].includes(k) ? 'left' : 'center', fmt: k === 0 ? 'dd/mm/yyyy' : undefined }));
     r++;
   }));
@@ -1684,7 +1689,7 @@ VIEWS.atur = () => {
       ${field('kop1', 'Kop baris 1')}${field('kop2', 'Kop baris 2')}${field('bidang', 'Nama bidang di atas tabel', 2)}${field('judulApbd', 'Judul formulir APBD')}${field('judulNon', 'Judul formulir Non-APBD')}${field('nomor', 'Baris nomor')}${field('judulLampiran', 'Judul lampiran foto')}${field('kota', 'Kota pada tanggal')}${field('skpd', 'Laporan persediaan: baris SKPD', 2)}${field('judulPersediaan', 'Laporan persediaan: judul')}${field('kelompokNo', 'Laporan persediaan: nomor kelompok (mis. IV)')}${field('kelompok', 'Laporan persediaan: nama kelompok (mis. PSUK)')}${save}</details>
     <details class="card"><summary>Logo</summary><div class="row" style="justify-content:space-around">${logo('logoL', 'logo kiri')}${logo('logoR', 'logo kanan')}</div></details>
     ${dataCard()}
-    <section class="card"><h3>Sambungan aplikasi</h3><p class="small muted">Tersambung ke Web App Google Apps Script Anda.</p><button class="btn plain" style="margin-top:10px" data-act="api-disconnect">Putuskan sambungan</button><p class="small muted" style="margin-top:10px">Versi 2027.01.01-4</p></section>
+    <section class="card"><h3>Sambungan aplikasi</h3><p class="small muted">Tersambung ke Web App Google Apps Script Anda.</p><button class="btn plain" style="margin-top:10px" data-act="api-disconnect">Putuskan sambungan</button><p class="small muted" style="margin-top:10px">Versi 2027.01.01-6</p></section>
     <section class="card"><h3>Impor data lama</h3><p class="small muted">Pilih file data (.json), misalnya data Desember 2026. Catatan yang sudah ada tidak digandakan.</p>
       <label class="btn ghost filebtn" style="margin-top:10px">Pilih file data<input type="file" accept=".json,application/json" id="f-import"></label><div id="imp-prog"></div></section>`;
 };
@@ -1711,6 +1716,14 @@ async function renderUsage() {
   } catch (e) { el.textContent = 'Ruang Drive belum bisa dihitung.'; }
 }
 let importing = false;
+// File gabungan: bagian awal (catatan) dibaca sekali, foto dibaca satu per satu supaya memori HP tidak penuh.
+async function readImport(file) {
+  const head = await file.slice(0, 32).text(), m = /^\{"kepala": *(\d+),/.exec(head);
+  if (!m) return JSON.parse(await file.text());
+  const n = +m[1], data = JSON.parse((await file.slice(0, n).text()) + '}');
+  data.foto = async key => { const at = (data.letak || {})[key]; return at ? file.slice(n + at[0], n + at[0] + at[1]).text() : ''; };
+  return data;
+}
 async function runImport(file) {
   if (importing) return;
   importing = true; busy(true);
@@ -1720,12 +1733,12 @@ async function runImport(file) {
   if (box) box.scrollIntoView({ block: 'center' });
   try {
     let data;
-    try { data = JSON.parse(await file.text()); } catch (e) { throw new Error('File ini bukan data Catat Bahan.'); }
+    try { data = await readImport(file); } catch (e) { throw new Error('File ini bukan data Catat Bahan.'); }
     const r = await window.backend.importData(data, (n, total) => show(`<div class="drive">${roller}</div><div class="meter"><i style="--w:${total ? Math.round(n / total * 100) : 100}%"></i></div><p class="small muted" style="margin-top:6px">${n} dari ${total} kegiatan. Biarkan aplikasi tetap terbuka.</p>`));
     if (r.month) watchMonth(r.month);
     S.print = null;
     render();
-    openSheet('', `${cone()}<br><div class="stamp">SELESAI</div><p class="muted">${r.added || r.skipped ? `${r.added} kegiatan ditambahkan${r.skipped ? `, ${r.skipped} sudah ada` : ''}. ` : ''}${r.stok || r.masuk || r.diganti ? `${r.stok} barang stok dan ${r.masuk} bahan masuk ditambahkan${r.diganti ? ', data cat diperbarui per warna' : ''}.` : r.added ? '' : 'Tidak ada data baru, semuanya sudah ada.'}</p><button class="btn primary" data-act="done">Lihat beranda</button>`, 'party');
+    openSheet('', `${cone()}<br><div class="stamp">SELESAI</div><p class="muted">${r.added || r.skipped ? `${r.added} kegiatan ditambahkan${r.skipped ? `, ${r.skipped} sudah ada` : ''}. ` : ''}${r.stok || r.masuk || r.diganti ? `${r.stok} barang stok dan ${r.masuk} bahan masuk ditambahkan${r.diganti ? `, ${r.diganti} barang stok diperbarui` : ''}.` : r.added ? '' : r.lalu ? '' : 'Tidak ada data baru, semuanya sudah ada.'}${r.lalu ? ` Rekap bulan lalu untuk ${r.lalu} barang dipasang.` : ''}</p><button class="btn primary" data-act="done">Lihat beranda</button>`, 'party');
     confetti();
   } catch (e) {
     console.error(e);
@@ -1799,6 +1812,19 @@ const stokStart = () => S.stok.reduce((a, s) => (s.awalYm && s.awalYm < a ? s.aw
 // Saldo per barang untuk satu bulan: saldo awal + masuk - keluar (keluar = catatan APBD yang terhubung ke stok).
 async function stokData(ym) {
   const first = stokStart(), months = [];
+  // Bulan sebelum pencatatan di aplikasi: angka diambil utuh dari rekap Excel (pengaturan lalu: { idBarang: 'bulanPertama|saldo awal|keluar,keluar,…' }),
+  // jadi catatan harian lama tidak pernah menggeser saldo awal bulan berjalan.
+  if (ym < first) {
+    const lama = (S.cfg && S.cfg.lalu) || {};
+    const rows = S.stok.map(s => {
+      const [from, open, outs] = String(lama[s.id] || '').split('|');
+      if (!from || ym < from) return null;
+      let m = from, awal = +open;
+      for (const k of outs.split(',')) { if (m === ym) return { s, awal: r4(awal), masuk: 0, keluar: +k, akhir: r4(awal - k) }; awal -= +k; m = shiftMonth(m, 1); }
+      return null;
+    }).filter(Boolean).sort((a, b) => (a.s.order || 0) - (b.s.order || 0));
+    return { ym, ok: rows.length > 0, first, rows, unlinked: [], hasMasuk: false, kunci: rows.length > 0 };
+  }
   if (first <= ym) for (let m = first; m <= ym; m = shiftMonth(m, 1)) months.push(m);
   const keluar = {}, masukBy = {}, unlinked = new Map();
   const add = (map, id, m, q) => { const o = map[id] || (map[id] = {}); o[m] = (o[m] || 0) + q; };
@@ -1859,10 +1885,11 @@ async function renderStok() {
   el.innerHTML = `<section class="stats" style="grid-template-columns:repeat(3,1fr)">
       <div class="stat"><b>${d.rows.length}</b><span>Barang</span></div><div class="stat"><b>${moved.length}</b><span>Bergerak</span></div>
       <div class="stat"><b style="font-size:17px;line-height:29px">${esc(rpShort(nilai))}</b><span>Nilai akhir</span></div></section>
-    <div class="savebar" style="margin-bottom:12px"><button class="btn primary" data-act="masuk-new">${icon('plus', 20)} Bahan masuk</button><button class="btn plain" data-act="print-stok">${icon('print', 20)} Cetak</button></div>
+    ${d.kunci ? `<section class="card"><h3>🔒 Sesuai rekap Excel</h3><p class="small muted">Saldo ${esc(monthName(S.month))} diambil dari rekap bulanan. Mengubah catatan bulan ini tidak mengubah stok ${esc(monthName(d.first))} dan seterusnya.</p></section>` : ''}
+    <div class="savebar" style="margin-bottom:12px">${d.kunci ? '' : `<button class="btn primary" data-act="masuk-new">${icon('plus', 20)} Bahan masuk</button>`}<button class="btn plain" data-act="print-stok">${icon('print', 20)} Cetak</button></div>
     ${d.unlinked.length ? `<section class="card"><h3>Belum terhubung ke stok (${d.unlinked.length})</h3><p class="small muted">Bahan APBD bulan ini yang belum tahu diambil dari barang stok mana. Belum dihitung sebagai mutasi keluar.</p>${unlinkedHtml(S.stokAll ? d.unlinked : d.unlinked.slice(0, 4))}${d.unlinked.length > 4 && !S.stokAll ? `<button class="btn plain wide" style="margin-top:8px" data-act="stok-all">Lihat ${d.unlinked.length - 4} lainnya</button>` : ''}</section>` : ''}
     ${minus.length ? `<section class="card"><h3>Stok minus (${minus.length})</h3>${minus.map(r => `<button class="item" data-act="stok-item" data-v="${esc(r.s.id)}"><strong>${esc(r.s.nama)}</strong><span class="small" style="color:var(--bad)">Saldo akhir ${fmtQ4(r.akhir)} ${esc(r.s.satuan)}</span></button>`).join('')}</section>` : ''}
-    <section class="card"><h3>Bahan masuk ${esc(monthName(S.month))}</h3>${masuk.length ? (S.masukAll ? masuk : masuk.slice(0, 3)).map(x => { const s = stokById(x.stok); return `<button class="item" data-act="masuk-edit" data-v="${esc(x.id)}"><strong>${s && isNewStok({ s }) ? '<span class="new-tag">BARU</span>' : ''}${esc(s ? s.nama : 'Barang terhapus')} <span style="color:var(--ok)">+${fmtQ4(x.q)} ${esc(s ? s.satuan : '')}</span></strong><span class="small muted">${esc(longDate(x.date))}${x.ket ? ' · ' + esc(x.ket) : ''}</span></button>`; }).join('') + (masuk.length > 3 ? `<button class="btn plain wide" style="margin-top:8px" data-act="masuk-all">${S.masukAll ? 'Ringkas' : `Lihat semua (${masuk.length})`}</button>` : '') : '<p class="small muted">Belum ada bahan masuk bulan ini.</p>'}</section>
+    <section class="card" ${d.kunci ? 'hidden' : ''}><h3>Bahan masuk ${esc(monthName(S.month))}</h3>${masuk.length ? (S.masukAll ? masuk : masuk.slice(0, 3)).map(x => { const s = stokById(x.stok); return `<button class="item" data-act="masuk-edit" data-v="${esc(x.id)}"><strong>${s && isNewStok({ s }) ? '<span class="new-tag">BARU</span>' : ''}${esc(s ? s.nama : 'Barang terhapus')} <span style="color:var(--ok)">+${fmtQ4(x.q)} ${esc(s ? s.satuan : '')}</span></strong><span class="small muted">${esc(longDate(x.date))}${x.ket ? ' · ' + esc(x.ket) : ''}</span></button>`; }).join('') + (masuk.length > 3 ? `<button class="btn plain wide" style="margin-top:8px" data-act="masuk-all">${S.masukAll ? 'Ringkas' : `Lihat semua (${masuk.length})`}</button>` : '') : '<p class="small muted">Belum ada bahan masuk bulan ini.</p>'}</section>
     <input type="search" id="stok-q" placeholder="Cari barang, TA, CV, atau BAST" value="${esc(S.stokQ || '')}" aria-label="Cari barang stok">
     <div class="chips" style="margin:8px 0 2px">${[['semua', 'Semua'], ...(d.rows.some(isNewStok) ? [['baru', `Baru (${d.rows.filter(isNewStok).length})`]] : []), ['gerak', 'Bergerak bulan ini'], ['ada', 'Masih ada'], ['habis', 'Habis']].map(([v, t]) => `<button class="chip" data-act="stok-filter" data-v="${v}" aria-pressed="${(S.stokF || 'semua') === v}">${t}</button>`).join('')}</div>
     <div id="stok-list"></div><button class="btn ghost" style="margin-top:10px" data-act="stok-edit" data-v="">${icon('plus', 20)} Barang baru</button>`;

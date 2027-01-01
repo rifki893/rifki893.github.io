@@ -1021,7 +1021,7 @@ function renderPicker(q) {
   if (term) list.sort((a, b) => rank(a) - rank(b));
   const frequent = q ? [] : list.filter(m => used[m.name + '|' + m.unit]).sort((a, b) => used[b.name + '|' + b.unit] - used[a.name + '|' + a.unit]).slice(0, 8);
   el.innerHTML = (frequent.length ? `<span class="lbl">Sering dipakai</span><div class="chips">${frequent.map(m => `<button class="chip" data-act="add-mat" data-v="${esc(m.id)}">${esc(m.name)}</button>`).join('')}</div><span class="lbl">Semua bahan</span>` : '')
-    + (list.map(m => { const k = pickInfo(m); return `<button class="mat" data-act="add-mat" data-v="${esc(m.id)}" ${k && k.out ? 'aria-disabled="true"' : ''}><span>${esc(m.name)}${k ? `<span class="sub ${k.out ? 'out' : ''}">${k.out ? 'Stok habis' : `${esc(k.s.ta || 'tanpa TA')} · sisa ${fmtQ4(k.left)} ${esc(k.s.satuan)}`}</span>` : ''}</span><span class="muted">${esc(m.unit)}</span></button>`; }).join('')
+    + (list.map(m => { const k = pickInfo(m); return `<button class="mat" data-act="add-mat" data-v="${esc(m.id)}" ${k && k.out ? 'aria-disabled="true"' : ''}><span>${k && isNewStok({ s: k.s }) ? '<span class="new-tag">BARU</span>' : ''}${esc(m.name)}${k ? `<span class="sub ${k.out ? 'out' : ''}">${k.out ? 'Stok habis' : `${esc(k.s.ta || 'tanpa TA')} · sisa ${fmtQ4(k.left)} ${esc(k.s.satuan)}`}</span>` : ''}</span><span class="muted">${esc(m.unit)}</span></button>`; }).join('')
       || (stokPick(term) ? '' : `<p class="muted" style="padding:12px 0">${S.loaded.mat ? 'Tidak ada. Tambahkan sebagai bahan baru di bawah.' : 'Mengambil daftar bahan…'}</p>`))
     + stokPick(term);
 }
@@ -1035,7 +1035,7 @@ function stokPick(term) {
   if (!list.length) return '';
   return `<span class="lbl">Dari stok gudang</span>` + list.map(st => {
     const sisa = left && st.id in left ? left[st.id] : null, out = sisa !== null && sisa <= 1e-9;
-    return `<button class="mat" data-act="add-stok-mat" data-v="${esc(st.id)}" ${out ? 'aria-disabled="true"' : ''}><span>${esc(shortName(st.nama))}<span class="sub ${out ? 'out' : ''}">${out ? 'Stok habis' : `${esc(st.ta || 'tanpa TA')}${sisa !== null ? ` · sisa ${fmtQ4(sisa)} ${esc(st.satuan)}` : ''}`}</span></span><span class="muted">${esc(st.satuan)}</span></button>`;
+    return `<button class="mat" data-act="add-stok-mat" data-v="${esc(st.id)}" ${out ? 'aria-disabled="true"' : ''}><span>${isNewStok({ s: st }) ? '<span class="new-tag">BARU</span>' : ''}${esc(shortName(st.nama))}<span class="sub ${out ? 'out' : ''}">${out ? 'Stok habis' : `${esc(st.ta || 'tanpa TA')}${sisa !== null ? ` · sisa ${fmtQ4(sisa)} ${esc(st.satuan)}` : ''}`}</span></span><span class="muted">${esc(st.satuan)}</span></button>`;
   }).join('');
 }
 async function addMaterial(name, unit) {
@@ -1684,7 +1684,7 @@ VIEWS.atur = () => {
       ${field('kop1', 'Kop baris 1')}${field('kop2', 'Kop baris 2')}${field('bidang', 'Nama bidang di atas tabel', 2)}${field('judulApbd', 'Judul formulir APBD')}${field('judulNon', 'Judul formulir Non-APBD')}${field('nomor', 'Baris nomor')}${field('judulLampiran', 'Judul lampiran foto')}${field('kota', 'Kota pada tanggal')}${field('skpd', 'Laporan persediaan: baris SKPD', 2)}${field('judulPersediaan', 'Laporan persediaan: judul')}${field('kelompokNo', 'Laporan persediaan: nomor kelompok (mis. IV)')}${field('kelompok', 'Laporan persediaan: nama kelompok (mis. PSUK)')}${save}</details>
     <details class="card"><summary>Logo</summary><div class="row" style="justify-content:space-around">${logo('logoL', 'logo kiri')}${logo('logoR', 'logo kanan')}</div></details>
     ${dataCard()}
-    <section class="card"><h3>Sambungan aplikasi</h3><p class="small muted">Tersambung ke Web App Google Apps Script Anda.</p><button class="btn plain" style="margin-top:10px" data-act="api-disconnect">Putuskan sambungan</button><p class="small muted" style="margin-top:10px">Versi 2027.01.01-3</p></section>
+    <section class="card"><h3>Sambungan aplikasi</h3><p class="small muted">Tersambung ke Web App Google Apps Script Anda.</p><button class="btn plain" style="margin-top:10px" data-act="api-disconnect">Putuskan sambungan</button><p class="small muted" style="margin-top:10px">Versi 2027.01.01-4</p></section>
     <section class="card"><h3>Impor data lama</h3><p class="small muted">Pilih file data (.json), misalnya data Desember 2026. Catatan yang sudah ada tidak digandakan.</p>
       <label class="btn ghost filebtn" style="margin-top:10px">Pilih file data<input type="file" accept=".json,application/json" id="f-import"></label><div id="imp-prog"></div></section>`;
 };
@@ -1862,7 +1862,7 @@ async function renderStok() {
     <div class="savebar" style="margin-bottom:12px"><button class="btn primary" data-act="masuk-new">${icon('plus', 20)} Bahan masuk</button><button class="btn plain" data-act="print-stok">${icon('print', 20)} Cetak</button></div>
     ${d.unlinked.length ? `<section class="card"><h3>Belum terhubung ke stok (${d.unlinked.length})</h3><p class="small muted">Bahan APBD bulan ini yang belum tahu diambil dari barang stok mana. Belum dihitung sebagai mutasi keluar.</p>${unlinkedHtml(S.stokAll ? d.unlinked : d.unlinked.slice(0, 4))}${d.unlinked.length > 4 && !S.stokAll ? `<button class="btn plain wide" style="margin-top:8px" data-act="stok-all">Lihat ${d.unlinked.length - 4} lainnya</button>` : ''}</section>` : ''}
     ${minus.length ? `<section class="card"><h3>Stok minus (${minus.length})</h3>${minus.map(r => `<button class="item" data-act="stok-item" data-v="${esc(r.s.id)}"><strong>${esc(r.s.nama)}</strong><span class="small" style="color:var(--bad)">Saldo akhir ${fmtQ4(r.akhir)} ${esc(r.s.satuan)}</span></button>`).join('')}</section>` : ''}
-    <section class="card"><h3>Bahan masuk ${esc(monthName(S.month))}</h3>${masuk.length ? masuk.map(x => { const s = stokById(x.stok); return `<button class="item" data-act="masuk-edit" data-v="${esc(x.id)}"><strong>${esc(s ? s.nama : 'Barang terhapus')} <span style="color:var(--ok)">+${fmtQ4(x.q)} ${esc(s ? s.satuan : '')}</span></strong><span class="small muted">${esc(longDate(x.date))}${x.ket ? ' · ' + esc(x.ket) : ''}</span></button>`; }).join('') : '<p class="small muted">Belum ada bahan masuk bulan ini.</p>'}</section>
+    <section class="card"><h3>Bahan masuk ${esc(monthName(S.month))}</h3>${masuk.length ? (S.masukAll ? masuk : masuk.slice(0, 3)).map(x => { const s = stokById(x.stok); return `<button class="item" data-act="masuk-edit" data-v="${esc(x.id)}"><strong>${s && isNewStok({ s }) ? '<span class="new-tag">BARU</span>' : ''}${esc(s ? s.nama : 'Barang terhapus')} <span style="color:var(--ok)">+${fmtQ4(x.q)} ${esc(s ? s.satuan : '')}</span></strong><span class="small muted">${esc(longDate(x.date))}${x.ket ? ' · ' + esc(x.ket) : ''}</span></button>`; }).join('') + (masuk.length > 3 ? `<button class="btn plain wide" style="margin-top:8px" data-act="masuk-all">${S.masukAll ? 'Ringkas' : `Lihat semua (${masuk.length})`}</button>` : '') : '<p class="small muted">Belum ada bahan masuk bulan ini.</p>'}</section>
     <input type="search" id="stok-q" placeholder="Cari barang, TA, CV, atau BAST" value="${esc(S.stokQ || '')}" aria-label="Cari barang stok">
     <div class="chips" style="margin:8px 0 2px">${[['semua', 'Semua'], ...(d.rows.some(isNewStok) ? [['baru', `Baru (${d.rows.filter(isNewStok).length})`]] : []), ['gerak', 'Bergerak bulan ini'], ['ada', 'Masih ada'], ['habis', 'Habis']].map(([v, t]) => `<button class="chip" data-act="stok-filter" data-v="${v}" aria-pressed="${(S.stokF || 'semua') === v}">${t}</button>`).join('')}</div>
     <div id="stok-list"></div><button class="btn ghost" style="margin-top:10px" data-act="stok-edit" data-v="">${icon('plus', 20)} Barang baru</button>`;
@@ -2225,6 +2225,7 @@ const ACTIONS = {
   },
   'api-disconnect': () => confirmSheet('Putuskan sambungan?', 'Data tetap aman di Google Sheet. Untuk memakai lagi, masukkan alamat dan kode lagi.', 'Ya, putuskan', () => { window.backend.disconnect(); location.reload(); }),
   'api-key-save': () => { const k = $('#api-key').value.trim(); if (k.length < 20) return toast('Kode belum lengkap.'); try { localStorage.setItem('catat-bahan-api', JSON.stringify({ url: '', key: k })); } catch (e) { /* abaikan */ } location.reload(); },
+  'masuk-all': () => { S.masukAll = !S.masukAll; renderStok(); },
   'stok-all': () => { S.stokAll = true; renderStok(); },
   'stok-edit': el => editStok(el.dataset.v),
   'stok-save': el => saveStok(el, el.dataset.v),

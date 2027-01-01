@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" media="print" onload="this.media=\'all\'">
 <style>
 :root{
   /* jalan raya: aspal + marka kuning + kerucut oranye. Satu kolom HP, tab bawah, tombol tambah menonjol. */
@@ -373,6 +373,38 @@ button.mat{position:relative}
 @media (max-width:360px){.shoot{grid-template-columns:1fr 1fr}.shoot .cam{grid-column:1/-1}}
 
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+/* ---------- tambahan -8 ---------- */
+body.sync::before{content:"";position:fixed;left:0;top:0;height:3px;width:40%;background:var(--marka);z-index:90;animation:geser 1.1s ease-in-out infinite}
+@keyframes geser{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+.viewer{position:fixed;inset:0;z-index:80;background:#05080c;color:#fff;display:flex;flex-direction:column;animation:fade .2s}
+.v-top{display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 12px 8px}
+.v-cap{flex:1;font-size:14px;font-weight:700}
+.viewer button{width:46px;height:46px;border-radius:15px;background:rgba(255,255,255,.14);color:#fff;font-size:26px;line-height:1;flex:none}
+.viewer button[hidden]{display:none}
+.v-stage{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:none}
+.v-stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;user-select:none;-webkit-user-select:none;-webkit-user-drag:none;pointer-events:none}
+.viewer.load .v-stage::after{content:"Memuat foto…";position:absolute;inset:0;display:grid;place-items:center;font-size:14px;opacity:.8}
+.v-bar{display:flex;align-items:center;justify-content:center;gap:16px;padding:10px 12px calc(14px + env(safe-area-inset-bottom));font-size:13px;min-height:72px}
+.group .photo .pic{cursor:zoom-in;position:relative}
+.group .photo .pic::after{content:"⤢";position:absolute;right:8px;bottom:8px;width:34px;height:34px;border-radius:11px;background:var(--asphalt);color:var(--on-asphalt);display:grid;place-items:center;font-size:18px;pointer-events:none}
+.group .photo .cap-out{max-width:calc(100% - 60px)}
+.thumbs .th{display:inline-block;cursor:zoom-in}
+#pk-img{cursor:zoom-in}
+.acts:not(:empty){padding:8px 0;border-bottom:1.5px solid var(--line)}
+.act-list{max-height:262px;overflow-y:auto;overscroll-behavior:contain}
+.act-list button:first-child{border-top:0}
+.act-row{display:flex;flex-wrap:wrap;gap:6px}
+.act-row+.act-row,.act-row+.act-list{margin-top:8px}
+.act-row .chip{min-height:36px;padding:4px 12px;font-size:13px}
+.act-list button{display:block;width:100%;text-align:left;padding:11px 2px;min-height:44px;font-weight:600;font-size:14.5px;line-height:1.3;border-top:1px solid var(--line);animation:mekar .25s both}
+.act-list small{display:block;font-weight:500;color:var(--muted);font-size:12px}
+.act-list mark{background:var(--marka);color:#0d1420;border-radius:3px}
+.unit-row{display:flex;gap:6px;margin:2px 0 4px}
+.unit-row .chip{min-height:34px;padding:3px 14px;font-size:13px}
+.plh-item{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
+.plh-item>div{flex:1}
+.rapi-list{max-height:170px;overflow:auto;border:1.5px solid var(--line);border-radius:12px;padding:4px 10px;margin:8px 0}
+.rapi-list p{padding:5px 0;font-size:12.5px;border-bottom:1px solid var(--line)}
 @media (prefers-reduced-motion:reduce){.truck,.load,.lewat{display:none}}
 </style>
 </head>
@@ -426,17 +458,41 @@ function applyBoot(ym, r) {
   base = { materials: toMap(r.materials), stok: toMap(r.stok || []), masuk: toMap(r.masuk || []), settings: r.settings };
   months.set(ym, toMonth(r));
 }
+/* Salinan data di HP: dipakai saat aplikasi dibuka, lalu dicocokkan dengan Google di belakang layar. */
+const snapKey = () => { const c = apiCfg(); return 'data:' + (c ? c.url + '|' + c.key : 'gas'); };
+let synced = Promise.resolve(), stale = false, saveTimer = 0;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { if (base) idb.put(snapKey(), { v: 1, version: stale ? '0' : version, links, base, months }); }, 300);
+}
+async function restore() {
+  const s = await idb.get(snapKey());
+  if (!s || s.v !== 1 || !s.base) return false;
+  version = s.version; links = s.links; base = s.base;
+  s.months.forEach((m, ym) => months.set(ym, m));
+  return true;
+}
+const busySync = on => document.body.classList.toggle('sync', on);
+function sync() {
+  busySync(true);
+  return run('apiVersion').then(v => { if (v !== version) return reload(); })
+    .catch(e => { if (/KUNCI/.test(e && e.message)) idb.del(snapKey()); })
+    .then(() => busySync(false));
+}
 function loadBase() {
   if (base) return Promise.resolve();
   if (!baseLoading) {
-    const ym = thisMonth();
-    baseLoading = run('apiBoot', ym).then(r => applyBoot(ym, r)).finally(() => { baseLoading = null; });
+    baseLoading = restore().then(hit => {
+      if (hit) { synced = sync(); return null; }
+      const ym = thisMonth();
+      return run('apiBoot', ym).then(r => { applyBoot(ym, r); persist(); });
+    }).finally(() => { baseLoading = null; });
   }
   return baseLoading;
 }
 function loadMonth(ym) {
   if (months.has(ym)) return Promise.resolve();
-  if (!monthLoading.has(ym)) monthLoading.set(ym, run('apiMonth', ym).then(r => { months.set(ym, toMonth(r)); }).finally(() => monthLoading.delete(ym)));
+  if (!monthLoading.has(ym)) monthLoading.set(ym, run('apiMonth', ym).then(r => { months.set(ym, toMonth(r)); persist(); }).finally(() => monthLoading.delete(ym)));
   return monthLoading.get(ym);
 }
 const ready = ym => loadBase().then(() => (ym ? loadMonth(ym) : null));
@@ -471,15 +527,18 @@ function subscribe(l, onError) {
   return () => listeners.delete(l);
 }
 
+// Hanya bulan yang sedang dipakai yang diambil ulang; bulan lain diambil lagi saat dibuka.
 async function reload() {
-  const yms = [...new Set([...months.keys(), ...[...listeners].map(l => l.ym).filter(Boolean)])];
-  const first = yms.pop() || thisMonth();
+  const yms = [...new Set([...[...listeners].map(l => l.ym).filter(Boolean), thisMonth()])];
+  const first = yms.shift();
   const boot = await run('apiBoot', first);
   const rest = await Promise.all(yms.map(ym => run('apiMonth', ym).then(r => [ym, r])));
   months.clear();
   applyBoot(first, boot);
   rest.forEach(([ym, r]) => months.set(ym, toMonth(r)));
+  stale = false; persist();
   emitAll();
+  dispatchEvent(new Event('data-reloaded'));
 }
 // Aplikasi dibuka lagi: ambil perubahan yang dibuat dari HP atau laptop lain.
 document.addEventListener('visibilitychange', () => {
@@ -487,8 +546,9 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function afterWrite(r) {
-  if (r.prev !== version && !holdReload) setTimeout(() => reload().catch(() => {}), 300);
+  if (r.prev !== version) { stale = true; if (!holdReload) setTimeout(() => reload().catch(() => {}), 300); }
   version = r.version;
+  persist();
 }
 function applyLocal(coll, id, data) {
   if (coll === 'settings') base.settings = data;
@@ -498,14 +558,16 @@ function applyLocal(coll, id, data) {
     if (data && months.has(data.ym)) months.get(data.ym)[coll].set(id, data);
   }
   emitAll(coll);
+  persist();
 }
+const writable = () => loadBase().then(() => synced);
 function docRef(coll, id) {
   return {
     id,
     get: () => ready().then(() => docSnap(id, read(coll, id))),
-    set: async data => { await loadBase(); const d = clone(data); afterWrite(await run('apiSet', coll, id, d)); applyLocal(coll, id, d); },
-    update: async patch => { await loadBase(); const p = clone(patch); afterWrite(await run('apiUpdate', coll, id, p)); applyLocal(coll, id, { ...read(coll, id), ...p }); },
-    delete: async () => { await loadBase(); afterWrite(await run('apiDelete', coll, id)); applyLocal(coll, id, null); },
+    set: async data => { await writable(); const d = clone(data); afterWrite(await run('apiSet', coll, id, d)); applyLocal(coll, id, d); },
+    update: async patch => { await writable(); const p = clone(patch); afterWrite(await run('apiUpdate', coll, id, p)); applyLocal(coll, id, { ...read(coll, id), ...p }); },
+    delete: async () => { await writable(); afterWrite(await run('apiDelete', coll, id)); applyLocal(coll, id, null); },
     onSnapshot: (cb, onError) => subscribe({ coll, id, cb }, onError)
   };
 }
@@ -597,7 +659,16 @@ const assets = {
 /* impor data lama; aman diulang, yang sudah ada dilewati */
 async function importData(data, onProgress) {
   if (!data || !['catat-bahan', 'catat-bahan-2', 'catat-bahan-3'].includes(data.app)) throw new Error('File ini bukan data Catat Bahan.');
-  await loadBase();
+  await writable();
+  // File kecil berisi pejabat pengganti: digabung ke pengaturan, tidak menyentuh yang lain.
+  if (data.plh) {
+    const same = (a, b) => a.pos === b.pos && a.from === b.from && a.to === b.to;
+    const old = ((base.settings || {}).plh || []).filter(a => !data.plh.some(b => same(a, b)));
+    const plh = [...old, ...data.plh];
+    await run('apiUpdate', 'settings', 'main', { plh });
+    await reload();
+    return { added: 0, skipped: 0, stok: 0, masuk: 0, diganti: 0, lalu: 0, plh: data.plh.length };
+  }
   holdReload = true;
   try {
     const have = await run('apiIds');
@@ -665,15 +736,26 @@ async function importData(data, onProgress) {
   }
 }
 
+// Banyak baris sekaligus (dipakai perbaikan data lama).
+async function setMany(coll, docs) {
+  await writable();
+  const list = clone(docs);
+  afterWrite(await run('apiSetMany', coll, list));
+  list.forEach(d => applyLocal(coll, d.id, d.data));
+}
+
+// Pastikan salinan di HP sama dengan Google sebelum mengubah banyak data.
+const fresh = () => writable().then(() => run('apiVersion')).then(v => { if (v !== version) return reload(); });
+
 window.backend = {
-  inGas, apiCfg,
+  inGas, apiCfg, setMany, fresh,
   connect: async (url, key) => {
     const cfg = { url: url.trim(), key: key.trim() };
     const prev = localStorage.getItem(API_CFG);
     localStorage.setItem(API_CFG, JSON.stringify(cfg));
     try { await viaFetch('apiVersion', []); } catch (e) { if (prev) localStorage.setItem(API_CFG, prev); else localStorage.removeItem(API_CFG); throw e; }
   },
-  disconnect: () => localStorage.removeItem(API_CFG),
+  disconnect: () => { idb.del(snapKey()); localStorage.removeItem(API_CFG); },
   db, assets, image, cached, importData,
   links: () => links,
   saveToDrive: async file => run('apiSaveFile', await toBase64(file.blob), file.name)
@@ -687,7 +769,13 @@ window.backend = {
 /* ---------- util ---------- */
 const MONTHS = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 const WEEKDAYS = ['Minggu','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'];
-const KET_CHOICES = ['Uang Kas','Bahan Bekas','Dari Alkal'];
+const KET_CHOICES = ['Uang Kas','Bahan Bekas','Pinjam Alkal'];
+const ALKAL = 'Pinjam Alkal';
+const isAlkalMat = name => /beton instan|cold ?mix|colmix/i.test(name || '');
+const fromAlkal = l => /alkal/i.test(l.ket || '');
+const isAlkalLine = l => isAlkalMat(l.m) && fromAlkal(l);
+const isPcs = unit => /^pcs$/i.test(unit || '');
+const isiPack = (unit, f) => (isPcs(unit) && f > 0 && f < 1 ? Math.round(1 / f) : 0);
 const JSPDF_URL = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
 const EXCELJS_URL = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
 const DRAFT_KEY = 'catat-bahan-draft-v1';
@@ -760,6 +848,7 @@ function lastPick() {
   catch (e) { return { cat: 'apbd', tim: '' }; }
 }
 function newDraft(date = TODAY) {
+  S.actGroup = ''; S.actsOpen = false;
   return { id: null, date, ...lastPick(), uraian: '', lokasi: '', lines: [], photos: [], removed: [], fresh: [], pemohon: 'both', pemTouched: false, orig: null, seq: 0 };
 }
 function draftHasContent(d) { return !!d && !!(d.id || d.lines.length || d.uraian || d.lokasi || d.photos.length); }
@@ -859,7 +948,7 @@ async function boot() {
   let d = null;
   try { d = JSON.parse(localStorage.getItem(DRAFT_KEY)); } catch (e) { d = null; }
   if (d && d.lines) S.draft = { ...newDraft(), ...d };
-  window.addEventListener('popstate', e => show((e.state && e.state.view) || 'beranda'));
+  window.addEventListener('popstate', e => { if (closeViewer(true)) return; show((e.state && e.state.view) || 'beranda'); });
   try { history.replaceState({ view: 'beranda' }, ''); } catch (e) { /* abaikan */ }
   show('beranda');
   if (!window.backend) { S.state = 'nodb'; render(); return; }
@@ -997,6 +1086,7 @@ VIEWS.beranda = () => {
   const blank = jobs.filter(j => j.lines.some(l => !(+l.q > 0))).map(j => ({ j, text: `Volume belum diisi: ${j.lines.filter(l => !(+l.q > 0)).map(l => l.m).join(', ')}` }));
   const warn = [...blank, ...issues(jobs)];
   return `<section class="hero">${cityArt}<div class="txt"><span>${WEEKDAYS[fromISO(TODAY).getDay()]}, ${longDate(TODAY)}</span><h2>${greet}!</h2><p>${esc(status)}</p></div>${cone()}<div class="road"></div><div class="roll">${roller}</div></section>
+    ${rapiCard()}
     <button class="go" data-act="new"><i>${icon('plus', 28)}</i><span><b>Catat pemakaian</b><small>Foto, pilih bahan, simpan</small></span></button>
     <section class="card"><div class="card-h"><h3>${week ? 'Minggu ini' : esc(monthName(S.month))}</h3>${thisMonth ? `<button class="mini" data-act="cal-toggle">${week ? 'Lihat kalender' : 'Minggu ini saja'}</button>` : ''}</div>${week ? weekStrip() : calendar()}
       <div class="legend"><span><span class="dot apbd"></span> APBD</span><span><span class="dot non"></span> Non-APBD</span><span>Ketuk tanggal</span></div></section>
@@ -1008,7 +1098,7 @@ VIEWS.beranda = () => {
 const jobCard = (j, withThumbs = true) => `<button class="item" data-act="edit" data-v="${esc(j.id)}">
   <strong><span class="badge ${j.cat}">${catName(j.cat)}</span> ${esc(j.uraian || 'Tanpa uraian')}</strong>
   <span class="small muted">${j.tim ? `Tim ${esc(j.tim)} · ` : ''}${j.lines.map(l => +l.q ? esc(`${l.m} ${fmtQty(l.q)} ${l.u}`) : `${esc(l.m)} <b style="color:var(--bad)">volume belum diisi</b>`).join(' · ')}</span>
-  ${withThumbs && (j.photos || []).length ? `<span class="thumbs">${j.photos.slice(0, 5).map(p => `<img ${imgAttr(p.asset, true)} alt="">`).join('')}</span>` : ''}</button>`;
+  ${withThumbs && (j.photos || []).length ? `<span class="thumbs">${j.photos.slice(0, 5).map((p, i) => `<span class="th" data-act="zoom" data-job="${esc(j.id)}" data-i="${i}"><img ${imgAttr(p.asset, true)} alt=""></span>`).join('')}</span>` : ''}</button>`;
 function openDay(date) {
   const jobs = S.jobs.filter(j => j.date === date);
   openSheet(`${WEEKDAYS[fromISO(date).getDay()]}, ${longDate(date)}`, `${jobs.length ? jobs.map(j => jobCard(j)).join('') : '<p class="muted">Belum ada catatan di tanggal ini.</p>'}
@@ -1049,7 +1139,7 @@ VIEWS.catat = () => {
     <section class="card panel" data-p="sumber"><span class="lbl">Sumber bahan</span>${seg('cat', d.cat, [['apbd', 'APBD'], ['non', 'Non-APBD']], 'cat')}</section>
     <section class="card panel" data-p="tim"><span class="lbl">Tim</span><div class="chips">${['1', '2', '3'].map(t => `<button class="chip" data-act="tim" data-v="${t}" aria-pressed="${d.tim === t}">Tim ${t}</button>`).join('')}</div></section>
     <section class="card what">
-      <textarea id="f-uraian" rows="1" placeholder="Apa yang dikerjakan?" aria-label="Uraian kegiatan">${esc(d.uraian)}</textarea><div class="chips suggest" id="sg-uraian"></div>
+      <textarea id="f-uraian" rows="1" placeholder="Apa yang dikerjakan?" aria-label="Uraian kegiatan">${esc(d.uraian)}</textarea><div class="acts" id="sg-uraian"></div>
       <input type="text" id="f-lokasi" placeholder="Di mana? (jalan, JPO, halte)" aria-label="Lokasi penggunaan" value="${esc(d.lokasi)}"><div class="chips suggest" id="sg-lokasi"></div>
     </section>
     <div class="reuse" id="reuse"></div>
@@ -1109,7 +1199,7 @@ function useAgain(id) {
   const j = recentJobs().find(x => x.id === id), d = S.draft;
   if (!j || !d) return;
   Object.assign(d, { uraian: j.uraian || '', lokasi: j.lokasi || '', cat: j.cat, tim: j.tim || d.tim,
-    lines: j.lines.map(l => ({ id: 'l' + uid(), m: l.m, u: l.u, q: +l.q > 0 ? l.q : 1, ket: l.ket || '' })) });
+    lines: j.lines.map(l => ({ id: 'l' + uid(), m: l.m, u: l.u, q: +l.q > 0 ? l.q : 1, ket: l.ket || (isAlkalMat(l.m) ? ALKAL : '') })) });
   d.photos.forEach(p => { p.lines = []; });
   d.dirty = true; persistDraft(); render();
 }
@@ -1121,7 +1211,8 @@ function syncPemohon() {
 }
 function renderSuggest() {
   const d = S.draft;
-  ['uraian', 'lokasi'].forEach(k => {
+  renderActs();
+  ['lokasi'].forEach(k => {
     const el = $('#sg-' + k);
     if (!el || !d) return;
     const list = d[k] ? uniq([...recentJobs()].reverse().map(j => j[k]).filter(Boolean)).filter(v => v !== d[k] && v.toLowerCase().includes(d[k].toLowerCase())).slice(0, 3) : [];
@@ -1134,15 +1225,15 @@ function lineHtml(l, d) {
   return `<div class="line" data-line="${esc(l.id)}">
     <div class="line-head"><strong>${esc(l.m)}</strong><button class="icon-btn" data-act="rm-line" aria-label="Hapus ${esc(l.m)}">${icon('trash', 20)}</button></div>
     <div class="qty"><button data-act="step" data-v="-1" aria-label="Kurangi">−</button><input type="text" inputmode="decimal" class="q" value="${esc(String(l.q).replace('.', ','))}" aria-label="Volume ${esc(l.m)}"><button data-act="step" data-v="1" aria-label="Tambah">+</button><span>${esc(l.u)}</span></div>
-    <div class="stk" hidden></div>
+    ${unitChips(l)}<div class="stk" hidden></div>
     ${open ? '' : '<button class="mini" data-act="open-ket">+ keterangan</button>'}
-    <div class="ketbox ${open ? 'open' : ''}">${non ? `<div class="chips" style="margin:6px 0">${KET_CHOICES.map(k => `<button class="chip" data-act="ket" data-v="${k}" aria-pressed="${l.ket === k}">${k}</button>`).join('')}</div>` : ''}
+    <div class="ketbox ${open ? 'open' : ''}">${non || isAlkalMat(l.m) ? `<div class="chips" style="margin:6px 0">${(non ? KET_CHOICES : [ALKAL]).map(k => `<button class="chip" data-act="ket" data-v="${k}" aria-pressed="${l.ket === k}">${k}</button>`).join('')}</div>` : ''}
     <input type="text" class="ket" value="${esc(l.ket)}" placeholder="Keterangan (boleh kosong)" aria-label="Keterangan ${esc(l.m)}"></div></div>`;
 }
 function photoHtml(p, d) {
   const open = openBox.has('p' + p.key);
   return `<div class="photo" data-ph="${esc(p.key)}">
-    <div class="pic"><img ${p.preview ? `src="${esc(p.preview)}"` : imgAttr(p.asset)} alt="Foto lampiran">${p.busy ? '<div class="spin" aria-label="Mengunggah"></div>' : ''}${p.error ? '<div class="spin" style="padding:6px;text-align:center">Gagal</div>' : ''}<b class="cap-out">${esc(photoCaption(p) || 'belum ada judul')}</b><button class="del" data-act="rm-photo" aria-label="Hapus foto">×</button></div>
+    <div class="pic" data-act="zoom" role="button" aria-label="Lihat foto penuh"><img ${p.preview ? `src="${esc(p.preview)}"` : imgAttr(p.asset)} alt="Foto lampiran">${p.busy ? '<div class="spin" aria-label="Mengunggah"></div>' : ''}${p.error ? '<div class="spin" style="padding:6px;text-align:center">Gagal</div>' : ''}<b class="cap-out">${esc(photoCaption(p) || 'belum ada judul')}</b><button class="del" data-act="rm-photo" aria-label="Hapus foto">×</button></div>
     ${p.error ? `<p class="small" style="color:var(--bad)">${esc(p.error)}</p>` : ''}
     <button class="mini" data-act="open-photo">${p.lines.length ? 'Ubah judul atau isi foto' : 'Pilih isi foto ini'}</button>
     <div class="edit ${open ? 'open' : ''}">${d.lines.length ? `<div class="chips">${d.lines.map(l => `<button class="chip" data-act="tag" data-v="${esc(l.id)}" aria-pressed="${p.lines.includes(l.id)}">${esc(l.m)}</button>`).join('')}</div>` : ''}
@@ -1196,12 +1287,12 @@ async function refreshSisa() {
     if (run !== sisaRun) return;
     if (sd.kunci) { S.sisa = null; updateStokHints(); return; }
     const map = {};
-    sd.rows.forEach(r => { map[r.s.id] = r.akhir; });
+    sd.rows.forEach(r => { map[r.s.id] = r.akhir + (r.terbuka || 0); });
     const origYm = d.orig ? d.orig.date.slice(0, 7) : ym;
     if (d.id && origYm <= ym) {
       // Catatan yang sedang diubah sudah ikut terpotong; kembalikan dulu supaya tidak terhitung dua kali.
       const own = (await monthData(origYm)).jobs.find(j => j.id === d.id);
-      if (own && own.cat === 'apbd') own.lines.forEach(l => { const k = stokInfo(l.m, l.u, map); if (k) map[k.s.id] = (map[k.s.id] || 0) + (+l.q || 0) * k.f; });
+      if (own && own.cat === 'apbd') own.lines.filter(l => !fromAlkal(l)).forEach(l => { const k = stokInfo(l.m, l.u, map); if (k) map[k.s.id] = (map[k.s.id] || 0) + (+l.q || 0) * k.f; });
     }
     if (run !== sisaRun) return;
     S.sisa = { ym, map };
@@ -1214,11 +1305,11 @@ function stokInfo(name, unit, map = S.sisa && S.sisa.map) {
   if (!m || m.luar === '1' || m.luar === true) return null;
   const k = linkOf(name, unit);
   if (!k) return null;
-  return { s: stokById(k.stok), f: k.f, sisa: map && k.stok in map ? map[k.stok] : null };
+  return { s: stokById(k.stok), f: k.f, isi: k.isi, sisa: map && k.stok in map ? map[k.stok] : null };
 }
 function draftUse(d) {
   const use = {};
-  d.lines.forEach(l => { const k = stokInfo(l.m, l.u); if (k) use[k.s.id] = (use[k.s.id] || 0) + (+l.q || 0) * k.f; });
+  d.lines.filter(l => !fromAlkal(l)).forEach(l => { const k = stokInfo(l.m, l.u); if (k) use[k.s.id] = (use[k.s.id] || 0) + (+l.q || 0) * k.f; });
   return use;
 }
 function updateStokHints() {
@@ -1229,6 +1320,11 @@ function updateStokHints() {
     const box = el.querySelector('.stk'), l = d.lines.find(x => x.id === el.dataset.line);
     const k = l && d.cat === 'apbd' && stokInfo(l.m, l.u);
     if (!box) return;
+    if (l && fromAlkal(l)) {
+      box.hidden = false; box.className = 'stk';
+      box.innerHTML = `🚚 <b>Pinjam dari Alkal</b> · tidak memotong stok gudang${d.cat === 'non' && isAlkalMat(l.m) ? '<br>Saat disimpan masuk ke <b>APBD</b>' : ''}`;
+      return;
+    }
     if (l && d.cat === 'apbd' && !k && S.stok.length) {
       const mm = matOf(l.m, l.u), luar = mm && (mm.luar === '1' || mm.luar === true);
       box.hidden = false; box.className = 'stk';
@@ -1240,7 +1336,7 @@ function updateStokHints() {
     box.hidden = false;
     box.className = 'stk' + (left < -1e-9 ? ' over' : left <= Math.max(1, k.sisa * .1) ? ' low' : '');
     const old = box.querySelector('.gauge i'), w = (k.sisa > 0 ? Math.max(2, Math.min(100, left / k.sisa * 100)) : 0) + '%';
-    box.innerHTML = `📦 <b>${esc(k.s.nama)}</b> · ${esc(k.s.ta || 'tanpa TA')}<br>Sisa <b>${fmtQ4(k.sisa)} ${sat}</b>${k.f !== 1 ? ` · 1 ${esc(l.u)} = ${esc(fmtFactor(k.f))} ${sat}` : ''} · setelah dicatat <b>${fmtQ4(left)} ${sat}</b>${left < -1e-9 ? '<br><b>Melebihi sisa stok. Kurangi volumenya.</b>' : ''}<div class="gauge"><i style="--w:${old ? old.style.getPropertyValue('--w') : w}"></i></div>`;
+    box.innerHTML = `📦 <b>${esc(k.s.nama)}</b> · ${esc(k.s.ta || 'tanpa TA')}<br>Sisa <b>${fmtStok(k.sisa, k.s)}</b>${k.isi ? ` · 1 pack = ${k.isi} pcs` : k.f !== 1 ? ` · 1 ${esc(l.u)} = ${esc(fmtFactor(k.f))} ${sat}` : ''} · setelah dicatat <b>${fmtStok(left, k.s)}</b>${left < -1e-9 ? '<br><b>Melebihi sisa stok. Kurangi volumenya.</b>' : ''}<div class="gauge"><i style="--w:${old ? old.style.getPropertyValue('--w') : w}"></i></div>`;
     if (old) { const bar = box.querySelector('.gauge i'); void bar.offsetWidth; bar.style.setProperty('--w', w); }
   });
 }
@@ -1255,7 +1351,7 @@ function notice(title, text, over) {
 }
 function pickInfo(m) {
   const d = S.draft;
-  if (!d || d.cat !== 'apbd') return null;
+  if (!d || d.cat !== 'apbd' || isAlkalMat(m.name)) return null;
   const k = stokInfo(m.name, m.unit);
   if (!k || k.sisa === null) return null;
   const left = k.sisa - (draftUse(d)[k.s.id] || 0);
@@ -1283,7 +1379,7 @@ function openPicker(photoKey) {
   const p = photoKey && d.photos.find(x => x.key === photoKey);
   const uncovered = d.lines.filter(l => !d.photos.some(x => x.lines.includes(l.id)));
   S.pick = { photo: p ? p.key : null, sel: [], lines: p ? (p.lines.length ? [...p.lines] : uncovered.length === 1 ? [uncovered[0].id] : []) : [] };
-  openSheet(p ? 'Apa yang ada di foto?' : 'Pilih bahan', `${p ? `<div class="row" style="margin-bottom:10px;flex-wrap:nowrap"><img id="pk-img" alt="Foto ini" style="width:58px;height:58px;object-fit:cover;border-radius:12px;transform:rotate(-4deg);animation:jatuh .5s"><span class="small muted">Boleh pilih lebih dari satu. Judul foto terisi otomatis.</span></div>` : ''}
+  openSheet(p ? 'Apa yang ada di foto?' : 'Pilih bahan', `${p ? `<div class="row" style="margin-bottom:10px;flex-wrap:nowrap"><img id="pk-img" data-act="zoom-pk" alt="Foto ini" style="width:58px;height:58px;object-fit:cover;border-radius:12px;transform:rotate(-4deg);animation:jatuh .5s"><span class="small muted">Boleh pilih lebih dari satu. Judul foto terisi otomatis.</span></div>` : ''}
     <input type="search" id="pk-q" placeholder="Cari bahan" aria-label="Cari bahan"><div id="pk-lines"></div><div id="pk-list"></div>
     <details style="margin-top:14px"><summary style="font-weight:700;min-height:40px">Bahan belum ada di daftar</summary>
       <label class="lbl" for="nm-name">Nama bahan</label><input type="text" id="nm-name"><label class="lbl" for="nm-unit">Satuan</label><input type="text" id="nm-unit" placeholder="Buah, Zak, Kg, Batang…">
@@ -1307,13 +1403,14 @@ function renderPicker(q) {
   const used = {};
   recentJobs().forEach(j => j.lines.forEach(l => { used[l.m + '|' + l.u] = (used[l.m + '|' + l.u] || 0) + 1; }));
   const term = q.trim().toLowerCase(), rank = m => m.name.toLowerCase().startsWith(term) ? 0 : 1;
-  const list = S.materials.filter(m => m.name.toLowerCase().includes(term));
+  // Bahan yang punya pilihan Pcs cukup tampil sekali; Pack dipilih dari barisnya.
+  const list = S.materials.filter(m => m.name.toLowerCase().includes(term) && !(!isPcs(m.unit) && S.materials.some(o => o.name === m.name && o.stok && o.stok === m.stok && isPcs(o.unit))));
   if (term) list.sort((a, b) => rank(a) - rank(b));
   const frequent = q ? [] : list.filter(m => used[m.name + '|' + m.unit]).sort((a, b) => used[b.name + '|' + b.unit] - used[a.name + '|' + a.unit]).slice(0, 9);
   const top = new Set(frequent.map(m => m.id));
   const button = (m, i, tile) => {
     const k = pickInfo(m), on = !!S.pick && S.pick.sel.includes(m.id);
-    const sub = k ? `<span class="sub ${k.out ? 'out' : ''}">${k.out ? 'Stok habis' : tile ? `sisa ${fmtQ4(k.left)} ${esc(k.s.satuan)}` : `${esc(k.s.ta || 'tanpa TA')} · sisa ${fmtQ4(k.left)} ${esc(k.s.satuan)}`}</span>` : tile ? `<span class="sub">${esc(m.unit)}</span>` : '';
+    const sub = k ? `<span class="sub ${k.out ? 'out' : ''}">${k.out ? 'Stok habis' : tile ? `sisa ${fmtStok(k.left, k.s)}` : `${esc(k.s.ta || 'tanpa TA')} · sisa ${fmtStok(k.left, k.s)}`}</span>` : isAlkalMat(m.name) ? '<span class="sub">Pinjam Alkal</span>' : tile ? `<span class="sub">${esc(m.unit)}</span>` : '';
     const name = `${k && isNewStok({ s: k.s }) ? '<span class="new-tag">BARU</span>' : ''}${esc(m.name)}`;
     return `<button class="mat" data-act="add-mat" data-v="${esc(m.id)}" aria-pressed="${on}" ${k && k.out ? 'aria-disabled="true"' : ''} ${tile ? `style="--t:${i * .035}s"` : ''}>${tile ? `${matIcon(m.name)}<span>${name}</span>${sub}` : `<span>${name}${sub}</span><span class="muted">${esc(m.unit)}</span>`}</button>`;
   };
@@ -1339,12 +1436,14 @@ function applyPick() {
     const m = S.materials.find(x => x.id === id);
     if (!m) return;
     let line = p && d.lines.find(l => l.m === m.name && l.u === m.unit);
-    if (!line) { line = { id: 'l' + uid(), m: m.name, u: m.unit, q: 1, ket: '' }; d.lines.push(line); }
+    if (!line) { line = { id: 'l' + uid(), m: m.name, u: m.unit, q: 1, ket: isAlkalMat(m.name) ? ALKAL : '' }; d.lines.push(line); }
     if (!ids.includes(line.id)) ids.push(line.id);
   });
   if (p) p.lines = ids;
   donePick();
-  renderLines(); touch();
+  if (d.cat === 'non' && d.lines.length && d.lines.every(isAlkalLine)) { setCat('apbd'); toast('Pinjam Alkal dicatat di APBD.'); }
+  else renderLines();
+  touch();
 }
 // Tutup lembar pilih bahan, lalu lanjut ke foto berikutnya yang belum diisi.
 function donePick() {
@@ -1459,11 +1558,12 @@ async function saveDraft(btn, more) {
   if (d.lines.some(l => !(l.q > 0))) return toast('Volume setiap bahan harus lebih dari 0.');
   if (d.photos.some(p => p.busy)) return toast('Tunggu sampai foto selesai diunggah.');
   if (d.photos.some(p => !p.asset)) return toast('Ada foto yang gagal diunggah. Hapus foto itu dulu, lalu pilih ulang.');
+  if (d.cat === 'non' && d.lines.every(isAlkalLine)) d.cat = 'apbd';
   if (d.cat === 'apbd' && S.stok.length) {
     await refreshSisa();
     const use = draftUse(d);
     const short = Object.entries(use).map(([id, q]) => ({ s: stokById(id), q, sisa: S.sisa ? S.sisa.map[id] : undefined })).filter(x => x.sisa !== undefined && x.q > x.sisa + 1e-9);
-    if (short.length) { const x = short[0]; return notice('Stok tidak cukup', `${esc(x.s.nama)} (${esc(x.s.ta || 'tanpa TA')}) tersisa ${fmtQ4(x.sisa)} ${esc(x.s.satuan)}, sedangkan dicatat ${fmtQ4(x.q)} ${esc(x.s.satuan)}. Kurangi volumenya atau catat bahan masuk dulu.`, true); }
+    if (short.length) { const x = short[0]; return notice('Stok tidak cukup', `${esc(x.s.nama)} (${esc(x.s.ta || 'tanpa TA')}) tersisa ${fmtStok(x.sisa, x.s)}, sedangkan dicatat ${fmtStok(x.q, x.s)}. Kurangi volumenya atau catat bahan masuk dulu.`, true); }
   }
   saving = true; const label = btn.textContent; btn.disabled = true; btn.textContent = 'Menyimpan…'; busy(true);
   const loads = d.lines.slice(0, 4).map(l => `${l.m} ${fmtQty(l.q)} ${l.u}`);
@@ -1477,7 +1577,21 @@ async function saveDraft(btn, more) {
     let pos = Math.floor(Math.max(0, ...same.flatMap(j => (j.photos || []).map(p => p.pos || 0)), ...d.photos.filter(p => !p.isNew).map(p => p.pos || 0)));
     const ids = new Set(d.lines.map(l => l.id));
     const photos = d.photos.filter(p => p.asset).map(p => ({ asset: p.asset, lines: p.lines.filter(x => ids.has(x)), cap: p.cap.trim(), pos: p.isNew || moved ? ++pos : p.pos, w: p.w || 0, h: p.h || 0 }));
-    await write(() => S.db.doc('jobs/' + id).set({ date: d.date, ym, cat: d.cat, seq, tim: d.tim, uraian: d.uraian.trim(), lokasi: d.lokasi.trim(), lines: d.lines.map(l => ({ id: l.id, m: l.m, u: l.u, q: l.q, ket: (l.ket || '').trim() })), photos }));
+    const row = l => ({ id: l.id, m: l.m, u: l.u, q: l.q, ket: (l.ket || '').trim() });
+    let lines = d.lines.map(row), mine = photos, pindah = 0;
+    const alkal = d.cat === 'non' ? lines.filter(isAlkalLine) : [];
+    if (alkal.length) {
+      const out = new Set(alkal.map(l => l.id)), theirs = photos.filter(p => p.lines.length && p.lines.every(x => out.has(x)));
+      const apbd = data.jobs.filter(j => j.date === d.date && j.cat === 'apbd');
+      const alkalId = d.alkalId || (d.alkalId = `${d.date}-apbd-${uid()}`);
+      let at = Math.floor(Math.max(0, ...apbd.flatMap(j => (j.photos || []).map(p => p.pos || 0))));
+      await write(() => S.db.doc('jobs/' + alkalId).set({ date: d.date, ym, cat: 'apbd', seq: 1 + Math.max(0, ...apbd.map(j => j.seq || 0)), tim: d.tim, uraian: d.uraian.trim(), lokasi: d.lokasi.trim(), lines: alkal, photos: theirs.map(p => ({ ...p, pos: ++at })) }));
+      if (!data.days[`${d.date}_apbd`]) await write(() => S.db.doc(`days/${d.date}_apbd`).set({ date: d.date, ym, cat: 'apbd', pemohon: d.pemohon }));
+      lines = lines.filter(l => !out.has(l.id));
+      mine = photos.filter(p => !theirs.includes(p)).map(p => ({ ...p, lines: p.lines.filter(x => !out.has(x)) }));
+      pindah = alkal.length;
+    }
+    await write(() => S.db.doc('jobs/' + id).set({ date: d.date, ym, cat: d.cat, seq, tim: d.tim, uraian: d.uraian.trim(), lokasi: d.lokasi.trim(), lines, photos: mine }));
     const key = `${d.date}_${d.cat}`, old = data.days[key];
     const pemohon = d.pemTouched || !old ? d.pemohon : old.pemohon;
     d.id = id; d.seq = seq; d.orig = { date: d.date, cat: d.cat };
@@ -1498,6 +1612,7 @@ async function saveDraft(btn, more) {
     } else openSheet('', `<div class="scene">${truckHtml(loads)}</div><div class="stamp">TERCATAT</div><p class="muted">${esc(longDate(date))} sudah masuk rekap.</p>
       <button class="btn primary" data-act="again" data-v="${date}">Catat lagi di tanggal ini</button><button class="btn plain" data-act="done">Selesai</button>`, 'party');
     confetti();
+    if (pindah) toast(`${pindah} bahan Pinjam Alkal dicatat di APBD.`);
     if (navigator.vibrate) { try { navigator.vibrate(30); } catch (e) { /* abaikan */ } }
   } catch (e) {
     console.error(e);
@@ -1519,6 +1634,395 @@ function deleteDraft() {
     busy(false);
   });
 }
+
+const KEGIATAN = [["Perbaikan Lantai Bordes JPO","JPO",117],["Perbaikan Lantai JPO","JPO",38],["Perbaikan Lantai Conwood JPO","JPO",8],["Perbaikan Anak Tangga JPO","JPO",42],["Perbaikan Trap Tangga JPO","JPO",7],["Perbaikan Railing JPO","JPO",40],["Perbaikan Sambungan Lantai Bordes JPO","JPO",3],["Perbaikan Tulangan Lantai Bordes JPO","JPO",7],["Pembautan Ulang Lantai Bordes JPO","JPO",7],["Pemeluran Lantai Beton JPO","JPO",19],["Pemeluran Anak Tangga JPO","JPO",2],["Perbaikan Atap JPO","JPO",16],["Perbaikan Rangka Atap JPO","JPO",6],["Perbaikan Lisplang Atap JPO","JPO",3],["Sealant Atap JPO","JPO",1],["Perbaikan Habim JPO","JPO",5],["Pengecatan JPO","JPO",36],["Pengecatan Anak Tangga JPO","JPO",6],["Pengecatan Railing JPO","JPO",10],["Pengecatan Lantai Bordes JPO","JPO",6],["Pembersihan Lantai Bordes JPO","JPO",4],["Penghapusan Coretan Vandalisme JPO","JPO",2],["Penggantian Penutup Akses JPO","JPO",4],["Pemasangan Bordes JPO","JPO",1],["Pemasangan Trap Tangga JPO","JPO",1],["Pembuatan Pintu Akses JPO","JPO",1],["Pembongkaran JPO","JPO",9],["Kerja Bakti di JPO","JPO",2],["Perbaikan Lantai Halte","Halte",9],["Pemeluran Lantai Halte","Halte",8],["Perbaikan Atap Halte","Halte",27],["Pemasangan Atap Halte","Halte",5],["Pemasangan Spandek Halte","Halte",7],["Pemasangan Rangka Atap Halte","Halte",2],["Pengecatan Halte","Halte",30],["Perbaikan Bangku Halte","Halte",4],["Pembuatan Bangku Halte","Halte",8],["Peninggian Bangku Halte","Halte",4],["Pemeluran Bangku Halte","Halte",1],["Perbaikan Papan Nama Halte","Halte",4],["Pembuatan Papan Nama Halte","Halte",1],["Perbaikan Pagar Halte","Halte",3],["Perbaikan Rangka Halte","Halte",5],["Pembersihan Halte","Halte",8],["Penghapusan Coretan Vandalisme Halte","Halte",4],["Pemasangan Halte","Halte",1],["Perbaikan Tutup Manhole Utilitas","Manhole",94],["Perbaikan Tutup Manhole Utilitas Amblas","Manhole",14],["Pemasangan Tutup Manhole Utilitas","Manhole",1],["Pemeluran Sekeliling Manhole Utilitas","Manhole",4],["Penutupan Coldmix Sekeliling Manhole Utilitas","Manhole",19],["Penutupan Lubang Sekeliling Manhole Utilitas","Manhole",30],["Perbaikan Tutup Handhole Utilitas","Handhole",4],["Penutupan Tutup Handhole Utilitas","Handhole",27],["Penutupan Coldmix Tutup Handhole Utilitas","Handhole",16],["Pemeluran Tutup Handhole Utilitas","Handhole",16],["Pengelasan Besi Siku Handhole Utilitas","Handhole",1],["Penutupan Lubang Bekas Galian Utilitas","Galian",61],["Penutupan Coldmix Bekas Galian Utilitas","Galian",45],["Pemeluran Bekas Galian Utilitas","Galian",19],["Penutupan Jalan Amblas Bekas Galian Utilitas","Galian",4],["Perbaikan Jalan Amblas","Galian",6],["Perbaikan Jalan Berlubang","Galian",1],["Perbaikan Trotoar Bekas Galian Utilitas","Trotoar",4],["Pemeluran Trotoar Bekas Galian Utilitas","Trotoar",9],["Pembersihan Tanah dan Puing Bekas Galian","Trotoar",2],["Pemasangan Ubin Pemandu / Penunjuk Arah","Trotoar",3],["Perbaikan Ubin Penunjuk Arah","Trotoar",2],["Perapihan Kabel Udara","Kabel",17],["Pemutusan Kabel Udara","Kabel",21],["Seremoni Pemutusan Kabel Udara","Kabel",12],["Penertiban Kabel Udara","Kabel",2],["Penggeseran Tiang Utilitas","Kabel",1],["Pemasangan Tiang Temporary Utilitas","Kabel",2],["Perbaikan Atap Rumah Lift JPO","Lift",4],["Perbaikan Rumah Lift JPO","Lift",5],["Penutupan Rumah Lift JPO","Lift",4],["Pengurasan Rumah Lift JPO","Lift",2],["Perbaikan Talang Air Rumah Eskalator","Lift",1],["Perbaikan Papan Petunjuk Arah","Lainnya",5],["Pemasangan MCB","Lainnya",3],["Pemasangan Bolar","Lainnya",2],["Pemindahan Rambu Stop Bus","Lainnya",2],["Pengelasan Kerangkeng AC","Lainnya",3],["Pembuatan Gudang Besi","Lainnya",5],["Perbaikan JPO","JPO",13],["Silent Atap Halte","Halte",3],["Silent Rumah Lift JPO","Lift",4],["Perbaikan Jalan Terdampak Utilitas","Galian",1],["Perapihan Box Utilitas","Lainnya",1],["Penghapusan Coretan Vandalisme","Lainnya",12]];
+
+/* ---------- satuan pcs dari stok per pack ---------- */
+const stokIsi = id => { const m = S.materials.find(x => x.stok === id && isiPack(x.unit, +x.faktor)); return m ? isiPack(m.unit, +m.faktor) : 0; };
+// Jumlah dalam satuan stok; barang yang dipakai per pcs ditulis "22 pack + 48 pcs".
+function fmtStok(n, s) {
+  const isi = s ? stokIsi(s.id) : 0;
+  if (!isi) return `${Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 4 })} ${esc(s ? s.satuan : '')}`;
+  const total = Math.round((+n || 0) * isi), pack = Math.trunc(total / isi), pcs = total - pack * isi;
+  return [pack || !pcs ? `${pack.toLocaleString('id-ID')} pack` : '', pcs ? `${pcs} pcs` : ''].filter(Boolean).join(' + ');
+}
+function unitChips(l) {
+  const same = S.materials.filter(m => m.name === l.m && m.stok);
+  const pcs = same.find(m => isPcs(m.unit));
+  const list = pcs ? same.filter(m => m.stok === pcs.stok) : [];
+  if (list.length < 2) return '';
+  return `<div class="unit-row">${list.sort((a, b) => isPcs(b.unit) - isPcs(a.unit)).map(m => `<button class="chip" data-act="unit" data-v="${esc(m.unit)}" aria-pressed="${m.unit === l.u}">${esc(m.unit)}</button>`).join('')}</div>`;
+}
+function setCat(v) {
+  S.draft.cat = v;
+  const box = $('.seg[data-seg="cat"]');
+  if (box) $$('button', box).forEach((b, i) => { b.setAttribute('aria-pressed', b.dataset.v === v); if (b.dataset.v === v) box.style.setProperty('--i', i); });
+  renderLines(); syncPemohon();
+}
+
+/* ---------- pejabat pengganti (Plh/Plt) ---------- */
+const POS = { kepala: 'Mengetahui', ketua: 'Ketua', pengelola: 'Pengelola barang' };
+function signerAt(pos, date) {
+  const p = ((S.cfg && S.cfg.plh) || []).find(x => x.pos === pos && date >= x.from && date <= x.to);
+  return p ? { jabatan: p.jabatan, nama: p.nama, nip: p.nip } : S.cfg[pos];
+}
+const plhTitle = pos => String(S.cfg[pos].jabatan || '').replace(/(^|\n)(?!Pl[ht])(Kepala|Ketua|Pengelola)/, '$1Plh. $2');
+const plhKey = p => `${p.pos}|${p.from}|${p.to}`;
+function plhCard() {
+  const list = [...(S.cfg.plh || [])].sort((a, b) => a.from.localeCompare(b.from));
+  return `<details class="card" ${S.plhOpen ? 'open' : ''}><summary>Pejabat pengganti (Plh/Plt)</summary>
+    <p class="small muted">Formulir dan laporan pada rentang tanggal ini ditandatangani pengganti. Di luar tanggal itu tetap pejabat di atas.</p>
+    ${list.map(p => `<div class="plh-item"><div><b>${esc(p.nama)}</b><br><span class="small muted">${esc(POS[p.pos] || '')} · ${esc(longDate(p.from))} s.d. ${esc(longDate(p.to))}</span></div><button class="icon-btn" data-act="plh-del" data-v="${esc(plhKey(p))}" aria-label="Hapus ${esc(p.nama)}">${icon('trash', 20)}</button></div>`).join('')}
+    <label class="lbl" for="plh-pos">Tambah: menggantikan</label><select id="plh-pos">${Object.entries(POS).map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
+    <label class="lbl" for="plh-from">Mulai tanggal</label><input type="date" id="plh-from">
+    <label class="lbl" for="plh-to">Sampai tanggal</label><input type="date" id="plh-to">
+    <label class="lbl" for="plh-nama">Nama</label><input type="text" id="plh-nama">
+    <label class="lbl" for="plh-nip">NIP</label><input type="text" id="plh-nip" inputmode="numeric">
+    <label class="lbl" for="plh-jab">Tulisan jabatan</label><textarea id="plh-jab" rows="4">${esc(plhTitle('kepala'))}</textarea>
+    <button class="btn primary wide" style="margin-top:12px" data-act="plh-add">Simpan pengganti</button></details>`;
+}
+
+/* ---------- pilihan kegiatan ---------- */
+const NORM = [[/bordest|borders/g, 'bordes'], [/mandhole|manhoel|mandhol|menhol\b|madhole|tutup man\b/g, 'manhole'], [/colmix|cold mix/g, 'coldmix'], [/relling|realling|reling|railling/g, 'railing'],
+  [/conwod|cenwood|coonwod/g, 'conwood'], [/hanhole|handhold/g, 'handhole'], [/lispang/g, 'lisplang'], [/uilitas/g, 'utilitas']];
+const norm = v => NORM.reduce((t, [a, b]) => t.replace(a, b), String(v || '').toLowerCase()).replace(/\s+/g, ' ').trim();
+const AWALAN = { crm: 'Menindaklanjuti laporan CRM', lanjutan: 'Lanjutan' };
+const PREFIX = /^\s*(menindak\s?lanjuti (laporan|aduan)( crm)?|lanjutan)\b[\s:,.-]*/i;
+const GRUP = ['JPO', 'Halte', 'Manhole', 'Handhole', 'Galian', 'Trotoar', 'Kabel', 'Lift', 'Lainnya'];
+const bare = v => { let t = String(v || ''); while (PREFIX.test(t)) t = t.replace(PREFIX, ''); return norm(t); };
+function actsFor(text) {
+  const words = bare(text).split(' ').filter(Boolean);
+  if (!words.length) return [];
+  const all = KEGIATAN.map(([name, grp, n]) => ({ name, n, key: norm(`${name} ${grp}`) }));
+  let hit = all.filter(a => words.every(w => a.key.includes(w)));
+  if (!hit.length && words.length <= 2) hit = all.filter(a => words.some(w => w.length > 2 && a.key.includes(w)));
+  return hit.sort((a, b) => b.n - a.n).slice(0, 8);
+}
+// Uraian yang pernah diketik sendiri dan belum ada di daftar.
+function historyFor(text) {
+  const words = bare(text).split(' ').filter(Boolean), known = new Set(KEGIATAN.map(k => norm(k[0])));
+  if (!words.length) return [];
+  return uniq([...recentJobs()].sort(byDateSeq).reverse().map(j => (j.uraian || '').trim()).filter(Boolean))
+    .filter(v => v !== text.trim() && !known.has(bare(v)) && words.every(w => norm(v).includes(w))).slice(0, 3);
+}
+function renderActs() {
+  const el = $('#sg-uraian'), d = S.draft;
+  if (!el || !d) return;
+  const text = d.uraian || '', empty = !text.trim();
+  const button = (name, i, note) => `<button data-act="act-pick" data-v="${esc(name)}" style="animation-delay:${i * .025}s">${esc(name)}${note ? `<small>${note}</small>` : ''}</button>`;
+  let html = '', items = '';
+  if (empty) {
+    html += `<div class="act-row act-cats">${GRUP.map(g => `<button class="chip" data-act="act-group" data-v="${g}" aria-pressed="${S.actGroup === g}">${g}</button>`).join('')}</div>`;
+    if (S.actGroup) items = KEGIATAN.filter(k => k[1] === S.actGroup).sort((a, b) => b[2] - a[2]).map((k, i) => button(k[0], i)).join('');
+  } else if (S.actsOpen) {
+    const list = actsFor(text), mine = list.length < 3 ? historyFor(text) : [];
+    items = list.map((a, i) => button(a.name, i)).join('') + mine.map((v, i) => button(v, list.length + i, 'dari catatan Anda')).join('');
+  }
+  if (items) html += `<div class="act-list">${items}</div>`;
+  if (!empty) html += `<div class="act-row">${Object.entries(AWALAN).map(([k, t]) => `<button class="chip" data-act="act-pre" data-v="${k}" aria-pressed="${text.toLowerCase().startsWith(t.toLowerCase())}">${k === 'crm' ? 'Laporan CRM' : t}</button>`).join('')}</div>`;
+  el.innerHTML = html;
+}
+function setUraian(v) {
+  S.draft.uraian = v;
+  const input = $('#f-uraian');
+  if (input) input.value = v;
+  renderActs(); touch();
+}
+const lowerFirst = v => (/^[A-Z][a-z]/.test(v) ? v[0].toLowerCase() + v.slice(1) : v);
+
+/* ---------- foto penuh ---------- */
+const fullSrc = id => window.backend.image(id);
+const quickSrc = id => window.backend.cached(id, true) || '';
+let viewer = null, popSkip = false;
+function closeViewer(fromPop) {
+  if (fromPop && popSkip) { popSkip = false; return true; }
+  if (!viewer) return false;
+  const pushed = viewer.pushed;
+  viewer.el.remove(); viewer = null;
+  if (!fromPop && pushed) { popSkip = true; history.back(); }
+  return true;
+}
+function drawViewer() {
+  const v = viewer, img = v.el.querySelector('img');
+  img.style.transform = `translate(${v.x}px,${v.y}px) scale(${v.z})`;
+}
+function showPhoto(i) {
+  const v = viewer;
+  if (!v) return;
+  const n = v.items.length;
+  v.i = (i + n) % n; v.z = 1; v.x = 0; v.y = 0; drawViewer();
+  const it = v.items[v.i], img = v.el.querySelector('img'), at = v.i;
+  v.el.querySelector('.v-cap').textContent = it.cap || 'Foto bahan';
+  v.el.querySelector('.v-n').textContent = n > 1 ? `${v.i + 1} / ${n} · cubit untuk memperbesar` : 'Cubit atau ketuk dua kali untuk memperbesar';
+  $$('.v-prev,.v-next', v.el).forEach(b => { b.hidden = n < 2; });
+  const first = it.preview || (it.asset ? quickSrc(it.asset) : '');
+  if (first) img.src = first; else img.removeAttribute('src');
+  if (it.preview || !it.asset) return v.el.classList.remove('load');
+  v.el.classList.toggle('load', !first);
+  fullSrc(it.asset).then(url => { if (viewer === v && v.i === at && url) img.src = url; })
+    .catch(() => { if (viewer === v && !first) toast('Foto belum bisa dibuka. Periksa internet.'); })
+    .then(() => { if (viewer === v && v.i === at) v.el.classList.remove('load'); });
+}
+function openViewer(items, i) {
+  if (viewer || !items.length) return;
+  const el = document.createElement('div');
+  el.className = 'viewer'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Foto penuh');
+  el.innerHTML = `<div class="v-top"><span class="v-cap"></span><button class="v-x" aria-label="Tutup foto">×</button></div><div class="v-stage"><img alt="Foto penuh"></div>
+    <div class="v-bar"><button class="v-prev" aria-label="Foto sebelumnya">‹</button><span class="v-n"></span><button class="v-next" aria-label="Foto berikutnya">›</button></div>`;
+  document.body.appendChild(el);
+  viewer = { el, items, i: 0, z: 1, x: 0, y: 0, pushed: false };
+  // Tombol kembali HP menutup foto, bukan aplikasinya.
+  if (!(window.google && window.google.script)) { try { history.pushState({ view: S.view }, ''); viewer.pushed = true; } catch (e) { /* abaikan */ } }
+  el.querySelector('.v-x').addEventListener('click', () => closeViewer());
+  el.querySelector('.v-prev').addEventListener('click', () => showPhoto(viewer.i - 1));
+  el.querySelector('.v-next').addEventListener('click', () => showPhoto(viewer.i + 1));
+  gestures(el.querySelector('.v-stage'));
+  showPhoto(Math.max(0, i));
+}
+function gestures(stage) {
+  const pts = new Map();
+  let from = null, lastTap = 0;
+  const mid = () => { const r = stage.getBoundingClientRect(), p = [...pts.values()];
+    const x = p.reduce((a, b) => a + b.x, 0) / p.length - r.left - r.width / 2, y = p.reduce((a, b) => a + b.y, 0) / p.length - r.top - r.height / 2;
+    return { x, y, d: p.length > 1 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0 }; };
+  const mark = () => { from = pts.size ? { ...mid(), n: pts.size, z: viewer.z, tx: viewer.x, ty: viewer.y, at: from ? from.at : Date.now(), multi: pts.size > 1 || !!(from && from.multi) } : null; };
+  const clamp = () => { const w = stage.clientWidth * (viewer.z - 1) / 2, h = stage.clientHeight * (viewer.z - 1) / 2; viewer.x = Math.max(-w, Math.min(w, viewer.x)); viewer.y = Math.max(-h, Math.min(h, viewer.y)); };
+  stage.addEventListener('pointerdown', e => { try { stage.setPointerCapture(e.pointerId); } catch (x) { /* abaikan */ } pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); mark(); });
+  stage.addEventListener('pointermove', e => {
+    if (!viewer || !pts.has(e.pointerId) || !from) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const now = mid(), v = viewer;
+    if (pts.size > 1 && from.d) {
+      v.z = Math.max(1, Math.min(6, from.z * now.d / from.d));
+      v.x = now.x - (from.x - from.tx) * v.z / from.z; v.y = now.y - (from.y - from.ty) * v.z / from.z;
+      clamp();
+    } else { v.x = from.tx + now.x - from.x; v.y = from.ty + now.y - from.y; if (v.z > 1) clamp(); }
+    drawViewer();
+  });
+  const end = e => {
+    if (!viewer || !pts.has(e.pointerId)) return;
+    const v = viewer, dx = e.clientX - stage.getBoundingClientRect().left - stage.clientWidth / 2 - (from ? from.x : 0), dy = e.clientY - stage.getBoundingClientRect().top - stage.clientHeight / 2 - (from ? from.y : 0);
+    const alone = pts.size === 1, was = from;
+    pts.delete(e.pointerId);
+    if (!alone) { mark(); return; }
+    from = null;
+    if (e.type === 'pointercancel' || !was || was.multi) { if (v.z <= 1.02) { v.z = 1; v.x = 0; v.y = 0; drawViewer(); } return; }
+    if (Math.hypot(dx, dy) < 10 && Date.now() - was.at < 350) {
+      if (Date.now() - lastTap < 320) {
+        lastTap = 0;
+        if (v.z > 1) { v.z = 1; v.x = 0; v.y = 0; } else { v.z = 2.5; v.x = -was.x * 1.5; v.y = -was.y * 1.5; clamp(); }
+      } else lastTap = Date.now();
+      return drawViewer();
+    }
+    if (v.z > 1) return;
+    if (v.items.length > 1 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) return showPhoto(v.i + (dx < 0 ? 1 : -1));
+    if (dy > 110) return closeViewer();
+    v.x = 0; v.y = 0; drawViewer();
+  };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', end);
+}
+function zoomDraft(key) {
+  const list = S.draft.photos;
+  openViewer(list.map(p => ({ asset: p.asset, preview: p.preview, cap: photoCaption(p) })), list.findIndex(p => p.key === key));
+}
+addEventListener('data-reloaded', () => { S.cache = {}; S.prevYm = null; });
+
+/* ---------- rapikan data lama (sekali jalan) ---------- */
+const RAPI_FROM = '2026-01';
+const isBaut = name => /^baut roofing$/i.test(name || '');
+let rapi = null;
+function rapiCard() {
+  if (!S.db || !S.loaded.cfg || !S.cfgExists || S.cfg.perbaikan8 || !S.loaded.mat || !S.materials.some(m => isAlkalMat(m.name) || isBaut(m.name))) return '';
+  return `<section class="card"><h3>Rapikan data lama</h3><p class="small muted">Coldmix dan beton instan dijadikan <b>Pinjam Alkal</b> di APBD, dan baut roofing (sekrup) dihitung per pcs. Daftarnya ditampilkan dulu sebelum diubah.</p><button class="btn primary wide" style="margin-top:10px" data-act="rapi">Periksa dulu</button></section>`;
+}
+const putMany = (coll, docs) => (window.backend && window.backend.setMany ? window.backend.setMany(coll, docs) : Promise.all(docs.map(x => S.db.doc(coll + '/' + x.id).set(x.data))));
+function rapiMats(o, adaBaut) {
+  const mine = S.materials.filter(m => isBaut(m.name));
+  if (!mine.length && !adaBaut) return { list: S.materials, writes: [] };
+  const pcsLink = o.stok ? { stok: o.stok, faktor: 1 / o.isi, luar: '' } : { stok: '', faktor: 0, luar: '1' };
+  const packLink = o.stok ? { stok: o.stok, faktor: 1, luar: '' } : pcsLink;
+  let pcs = mine.find(m => isPcs(m.unit)), pack = mine.find(m => /^pack$/i.test(m.unit));
+  const base = pcs || pack || mine[0] || { name: 'Baut Roofing', note: '', order: 1 + Math.max(0, ...S.materials.map(x => x.order || 0)) };
+  // Baris "Pack" yang sudah ada diubah menjadi "Pcs", lalu dibuatkan pilihan "Pack" baru.
+  if (!pcs) { pcs = { ...base, id: base.id || 'baut-roofing-pcs', unit: 'Pcs' }; if (pack && pack.id === pcs.id) pack = null; }
+  if (!pack) pack = { ...base, id: 'baut-roofing-pack', unit: 'Pack' };
+  const next = [{ ...pcs, ...pcsLink }, { ...pack, ...packLink }];
+  const ids = new Set(next.map(m => m.id));
+  return { list: [...S.materials.filter(m => !ids.has(m.id)), ...next], writes: next.map(({ id, ...data }) => ({ id, data })) };
+}
+function rapiBuild(data, o) {
+  const p = { jobs: [], baru: new Set(), days: [], ket: 0, kas: 0, pindah: [], pecah: 0, pcs: [], view: {} };
+  const start = stokStart();
+  Object.keys(data).sort().forEach(ym => {
+    let list = clone(data[ym].jobs);
+    const days = { ...data[ym].days };
+    const seqOf = {}, posOf = {};
+    list.filter(j => j.cat === 'apbd').forEach(j => { seqOf[j.date] = Math.max(seqOf[j.date] || 0, j.seq || 0); (j.photos || []).forEach(x => { posOf[j.date] = Math.max(posOf[j.date] || 0, x.pos || 0); }); });
+    [...list].sort(byDateSeq).forEach(j => {
+      let dirty = false;
+      j.lines.forEach(l => {
+        if (isAlkalMat(l.m)) {
+          const ket = (l.ket || '').trim(), kas = /^uang kas$/i.test(ket);
+          if (kas) p.kas++;
+          if (ket !== ALKAL && (!ket || /^(dari|pinjam)\s+alkal$/i.test(ket) || (kas && o.kas))) { l.ket = ALKAL; dirty = true; p.ket++; }
+        }
+        if (isBaut(l.m) && /^pack$/i.test(l.u) && ym >= start) { l.u = 'Pcs'; dirty = true; p.pcs.push({ date: j.date, q: l.q }); }
+      });
+      const alkal = j.cat === 'non' ? j.lines.filter(isAlkalLine) : [];
+      if (alkal.length) {
+        const all = alkal.length === j.lines.length, ids = new Set(alkal.map(l => l.id));
+        const theirs = (j.photos || []).filter(x => all || ((x.lines || []).length && x.lines.every(id => ids.has(id))));
+        let pos = Math.floor(posOf[j.date] || 0);
+        const move = { date: j.date, ym, cat: 'apbd', seq: (seqOf[j.date] = (seqOf[j.date] || 0) + 1), tim: j.tim || '', uraian: j.uraian || '', lokasi: j.lokasi || '', lines: clone(alkal), photos: theirs.map(x => ({ ...x, pos: ++pos })) };
+        posOf[j.date] = pos;
+        const key = `${j.date}_apbd`;
+        if (!days[key]) { days[key] = { date: j.date, ym, cat: 'apbd', pemohon: (days[`${j.date}_non`] || {}).pemohon || 'both' }; p.days.push({ id: key, data: days[key] }); }
+        p.pindah.push({ date: j.date, uraian: j.uraian || 'Tanpa uraian', lines: alkal, pecah: !all });
+        if (all) Object.assign(j, move);
+        else {
+          p.pecah++;
+          const nid = `${j.id}-alkal`.slice(0, 90), extra = { id: nid, ...move };
+          list = [...list.filter(x => x.id !== nid), extra];
+          p.jobs.push(extra); p.baru.add(nid);
+          j.lines = j.lines.filter(l => !ids.has(l.id));
+          j.photos = (j.photos || []).filter(x => !theirs.includes(x)).map(x => ({ ...x, lines: (x.lines || []).filter(id => !ids.has(id)) }));
+        }
+        dirty = true;
+      }
+      if (dirty) p.jobs.push(j);
+    });
+    p.view[ym] = { jobs: list.sort(byDateSeq), days };
+  });
+  p.mats = rapiMats(o, p.pcs.length > 0);
+  return p;
+}
+async function rapiStock(p) {
+  const out = [], now = TODAY.slice(0, 7);
+  for (let m = stokStart(); m <= now; m = shiftMonth(m, 1)) {
+    const a = await stokData(m), b = await stokData(m, async x => p.view[x] || monthData(x), p.mats.list);
+    b.rows.forEach(r => {
+      const old = a.rows.find(x => x.s.id === r.s.id);
+      if (old && (old.akhir !== r.akhir || old.keluar !== r.keluar || (r.terbuka && !old.terbuka))) out.push({ m, s: r.s, dulu: old.akhir, kini: r.akhir, buka: r.terbuka });
+    });
+  }
+  return out;
+}
+async function openRapi() {
+  openSheet('Rapikan data lama', `<div id="rp-body"><div class="drive">${roller}</div><p class="small muted">Membaca catatan sejak Januari 2026…</p></div>`);
+  try {
+    if (window.backend && window.backend.fresh) await window.backend.fresh();
+    const yms = [], data = {};
+    for (let m = RAPI_FROM; m <= TODAY.slice(0, 7); m = shiftMonth(m, 1)) yms.push(m);
+    for (let i = 0; i < yms.length; i += 4) await Promise.all(yms.slice(i, i + 4).map(async m => { data[m] = clone(await monthData(m)); }));
+    const stok = S.stok.filter(s => /sekrup galvanis/i.test(s.nama));
+    const pick = stok.find(s => /per\s*100/i.test(s.satuan)) || stok[0];
+    rapi = { data, o: { kas: true, stok: pick ? pick.id : '', isi: 100 } };
+    await rapiShow();
+  } catch (e) {
+    console.error(e);
+    const el = $('#rp-body');
+    if (el) el.innerHTML = '<p class="small" style="color:var(--bad)">Data belum bisa dibaca. Periksa internet, lalu coba lagi.</p><button class="btn primary" data-act="rapi">Coba lagi</button>';
+  }
+}
+let rapiRun = 0;
+async function rapiShow() {
+  const run = ++rapiRun, o = rapi.o, p = rapiBuild(rapi.data, o), stock = await rapiStock(p);
+  const el = $('#rp-body');
+  if (!el || run !== rapiRun) return;
+  rapi.plan = p;
+  const tgl = d => { const x = fromISO(d); return `${x.getDate()} ${MONTHS[x.getMonth()].slice(0, 3)}`; };
+  const barang = S.stok.filter(s => /sekrup galvanis/i.test(s.nama));
+  const kosong = !p.jobs.length && !p.mats.writes.length;
+  el.innerHTML = `<span class="lbl">Coldmix dan beton instan</span>
+    <p class="small"><b>${p.ket}</b> baris dijadikan Pinjam Alkal · <b>${p.pindah.length}</b> kegiatan pindah ke APBD${p.pecah ? ` · ${p.pecah} dipecah karena ada bahan lain` : ''}</p>
+    ${p.kas ? `<label class="check"><input type="checkbox" id="rp-kas" ${o.kas ? 'checked' : ''}><span>${p.kas} baris berketerangan "Uang Kas" ikut dijadikan Pinjam Alkal</span></label>` : ''}
+    ${p.pindah.length ? `<div class="rapi-list">${p.pindah.map(x => `<p><b>${tgl(x.date)}</b> ${esc(x.uraian)}<br><span class="muted">${esc(x.lines.map(l => `${l.m} ${fmtQty(l.q)} ${l.u}`).join(', '))}</span></p>`).join('')}</div>` : ''}
+    <span class="lbl">Baut roofing (sekrup) per pcs</span>
+    ${p.pcs.length ? `<p class="small">Satuan "Pack" pada catatan ini dibetulkan menjadi <b>Pcs</b>: ${p.pcs.map(x => `${tgl(x.date)} (${fmtQty(x.q)})`).join(', ')}.</p>` : ''}
+    <label class="lbl" for="rp-stok">Stok gudang yang dipotong</label>
+    <select id="rp-stok">${barang.map(s => `<option value="${esc(s.id)}" ${o.stok === s.id ? 'selected' : ''}>${esc(shortName(s.nama))} (${esc(s.kode || s.satuan)}, ${esc(s.satuan)})</option>`).join('')}<option value="" ${o.stok ? '' : 'selected'}>Tidak memotong stok (dibeli dari kas)</option></select>
+    ${o.stok ? `<label class="lbl" for="rp-isi">1 pack berisi berapa pcs</label><input type="text" id="rp-isi" inputmode="numeric" value="${o.isi}">` : ''}
+    <span class="lbl">Perubahan stok</span>
+    ${stock.length ? `<div class="rapi-list">${stock.map(x => `<p><b>${esc(monthName(x.m))}</b> ${esc(shortName(x.s.nama))}<br>saldo akhir ${fmtQ4(x.dulu)} → <b>${fmtQ4(x.kini)}</b> ${esc(x.s.satuan)}${x.buka && o.stok === x.s.id ? ` (pack terbuka sisa ${Math.round(x.buka * o.isi)} pcs)` : ''}</p>`).join('')}</div>` : '<p class="small muted">Tidak ada saldo stok yang berubah.</p>'}
+    ${kosong ? '<p class="small muted">Tidak ada yang perlu diubah.</p>' : ''}
+    <button class="btn primary" data-act="rapi-go">${kosong ? 'Tandai selesai' : 'Terapkan perubahan'}</button><button class="btn plain" data-act="close">Nanti saja</button>`;
+}
+async function applyRapi(btn) {
+  const p = rapi && rapi.plan;
+  if (!p || S.rapiBusy) return;
+  S.rapiBusy = true; busy(true); btn.disabled = true;
+  try {
+    const strip = ({ id, ...data }) => ({ id, data });
+    // Pecahan baru ditulis lebih dulu, supaya tidak ada baris yang hilang bila sambungan terputus.
+    const jobs = [...p.jobs.filter(j => p.baru.has(j.id)), ...p.jobs.filter(j => !p.baru.has(j.id))].map(strip);
+    const steps = [['materials', p.mats.writes], ['days', p.days]];
+    for (let i = 0; i < jobs.length; i += 40) steps.push(['jobs', jobs.slice(i, i + 40)]);
+    const total = steps.reduce((n, s) => n + s[1].length, 0);
+    let done = 0;
+    for (const [coll, docs] of steps) {
+      btn.textContent = `Menyimpan… ${total ? Math.round(done / total * 100) : 100}%`;
+      if (docs.length) await putMany(coll, docs);
+      done += docs.length;
+    }
+    await S.db.doc('settings/main').update({ perbaikan8: '1' });
+    S.cfg = { ...S.cfg, perbaikan8: '1' };
+    S.cache = {}; S.print = null; S.prevYm = null;
+    render();
+    openSheet('', `${cone()}<br><div class="stamp">RAPI</div><p class="muted">${p.ket} baris dijadikan Pinjam Alkal, ${p.pindah.length} kegiatan dipindah ke APBD.</p><button class="btn primary" data-act="done">Lihat beranda</button>`, 'party');
+    confetti();
+  } catch (e) {
+    console.error(e);
+    btn.disabled = false; btn.textContent = 'Terhenti. Ketuk lagi untuk melanjutkan';
+  }
+  S.rapiBusy = false; busy(false);
+}
+
+const ACTIONS8 = {
+  zoom: el => {
+    if (el.dataset.job) {
+      const j = [...S.jobs, ...recentJobs()].find(x => x.id === el.dataset.job);
+      if (j) openViewer(j.photos.map(p => ({ asset: p.asset, cap: capOf(j, p) })), +el.dataset.i);
+    } else zoomDraft(el.closest('.photo').dataset.ph);
+  },
+  'zoom-pk': () => { if (S.pick && S.pick.photo) zoomDraft(S.pick.photo); },
+  unit: el => { const box = el.closest('.line'), l = S.draft.lines.find(x => x.id === box.dataset.line); l.u = el.dataset.v; renderLines(); touch(); },
+  'act-group': el => { S.actGroup = S.actGroup === el.dataset.v ? '' : el.dataset.v; renderActs(); },
+  'act-pick': el => {
+    const v = el.dataset.v, pre = (S.draft.uraian.match(PREFIX) || [''])[0].trim();
+    S.actsOpen = false; S.actGroup = '';
+    setUraian(pre && !PREFIX.test(v) ? `${pre.replace(/[\s:,.-]+$/, '')} ${lowerFirst(v)}` : v);
+  },
+  'act-pre': el => {
+    const t = AWALAN[el.dataset.v], now = S.draft.uraian.trim();
+    if (now.toLowerCase().startsWith(t.toLowerCase())) { const rest = now.slice(t.length).trim(); setUraian(rest ? rest[0].toUpperCase() + rest.slice(1) : ''); }
+    else setUraian(`${t} ${lowerFirst(now.replace(PREFIX, ''))}`);
+  },
+  'plh-add': () => {
+    const v = id => $('#plh-' + id).value.trim(), pos = v('pos'), from = v('from'), to = v('to'), nama = v('nama');
+    if (!nama || !from || !to) return toast('Isi nama dan rentang tanggalnya.');
+    if (to < from) return toast('Tanggal akhir lebih awal dari tanggal mulai.');
+    const p = { pos, from, to, nama, nip: v('nip'), jabatan: v('jab') || S.cfg[pos].jabatan };
+    S.plhOpen = true;
+    saveConfig({ plh: [...(S.cfg.plh || []).filter(x => plhKey(x) !== plhKey(p)), p] }).then(() => render());
+  },
+  'plh-del': el => {
+    const key = el.dataset.v;
+    confirmSheet('Hapus pejabat pengganti?', 'Tanggal itu kembali memakai pejabat tetap.', 'Ya, hapus', () => { S.plhOpen = true; saveConfig({ plh: (S.cfg.plh || []).filter(x => plhKey(x) !== key) }).then(() => render()); });
+  },
+  rapi: () => openRapi(),
+  'rapi-go': el => applyRapi(el)
+};
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'plh-pos') $('#plh-jab').value = plhTitle(t.value);
+  else if (/^rp-(kas|stok|isi)$/.test(t.id) && rapi) {
+    if (t.id === 'rp-kas') rapi.o.kas = t.checked;
+    if (t.id === 'rp-stok') rapi.o.stok = t.value;
+    if (t.id === 'rp-isi') rapi.o.isi = Math.max(1, Math.round(parseQty(t.value)) || 100);
+    rapiShow();
+  }
+});
 
 /* ---------- cetak ---------- */
 function printState() {
@@ -1690,7 +2194,7 @@ function formRows(jobs) {
 }
 const SIG_H = 116;
 function signature(doc, y0, date, pemohon) {
-  const c = S.cfg, X = f => ML + f * TW, P = 4.75;
+  const c = { ...S.cfg, ketua: signerAt('ketua', date), pengelola: signerAt('pengelola', date), kepala: signerAt('kepala', date) }, X = f => ML + f * TW, P = 4.75;
   font(doc, 9.5);
   mid(doc, `${c.kota}, ${longDate(date)}`, X(.707), y0 + 11);
   const a = String(c.ketua.jabatan || '').split('\n'), b = String(c.pengelola.jabatan || '').split('\n');
@@ -1953,7 +2457,8 @@ function xlPersediaan(wb, sd, withIn) {
   ws.getRow(r).height = 18;
   const total = r;
   const lines = j => String(j || '').split('\n').map((t, i, a) => (i === 0 && a.length > 1 && /^mengetahui$/i.test(t.trim()) ? t + ',' : t));
-  const end = xlSignature(ws, total + 2, [[lines(c.kepala.jabatan), c.kepala.nama, c.kepala.nip, 'A', 'F'], [lines(c.ketua.jabatan), c.ketua.nama, c.ketua.nip, 'G', 'O'], [lines(c.pengelola.jabatan), c.pengelola.nama, c.pengelola.nip, 'P', 'S']],
+  const who = pos => signerAt(pos, toISO(next)), kp = who('kepala'), kt = who('ketua'), pg = who('pengelola');
+  const end = xlSignature(ws, total + 2, [[lines(kp.jabatan), kp.nama, kp.nip, 'A', 'F'], [lines(kt.jabatan), kt.nama, kt.nip, 'G', 'O'], [lines(pg.jabatan), pg.nama, pg.nip, 'P', 'S']],
     ['P', 'S'], `${c.kota}, 1 ${MONTHS[next.getMonth()]} ${next.getFullYear()}`);
   ws.pageSetup.printArea = `A$1:S$${end}`;
   return ws;
@@ -2027,11 +2532,12 @@ VIEWS.atur = () => {
       ${field('ketua.nama', 'Ketua: nama')}${field('ketua.nip', 'Ketua: NIP')}${field('ketua.jabatan', 'Ketua: tulisan jabatan', 4)}
       ${field('pengelola.nama', 'Pengelola: nama')}${field('pengelola.nip', 'Pengelola: NIP')}${field('pengelola.jabatan', 'Pengelola: tulisan jabatan', 4)}
       ${field('kepala.nama', 'Mengetahui: nama')}${field('kepala.nip', 'Mengetahui: NIP')}${field('kepala.jabatan', 'Mengetahui: tulisan jabatan', 4)}${save}</details>
+    ${plhCard()}
     <details class="card"><summary>Kop dan judul</summary>
       ${field('kop1', 'Kop baris 1')}${field('kop2', 'Kop baris 2')}${field('bidang', 'Nama bidang di atas tabel', 2)}${field('judulApbd', 'Judul formulir APBD')}${field('judulNon', 'Judul formulir Non-APBD')}${field('nomor', 'Baris nomor')}${field('judulLampiran', 'Judul lampiran foto')}${field('kota', 'Kota pada tanggal')}${field('skpd', 'Laporan persediaan: baris SKPD', 2)}${field('judulPersediaan', 'Laporan persediaan: judul')}${field('kelompokNo', 'Laporan persediaan: nomor kelompok (mis. IV)')}${field('kelompok', 'Laporan persediaan: nama kelompok (mis. PSUK)')}${save}</details>
     <details class="card"><summary>Logo</summary><div class="row" style="justify-content:space-around">${logo('logoL', 'logo kiri')}${logo('logoR', 'logo kanan')}</div></details>
     ${dataCard()}
-    <section class="card"><h3>Sambungan aplikasi</h3><p class="small muted">Tersambung ke Web App Google Apps Script Anda.</p><button class="btn plain" style="margin-top:10px" data-act="api-disconnect">Putuskan sambungan</button><p class="small muted" style="margin-top:10px">Versi 2027.01.01-7</p></section>
+    <section class="card"><h3>Sambungan aplikasi</h3><p class="small muted">Tersambung ke Web App Google Apps Script Anda.</p><button class="btn plain" style="margin-top:10px" data-act="api-disconnect">Putuskan sambungan</button><p class="small muted" style="margin-top:10px">Versi 2027.01.01-8</p></section>
     <section class="card"><h3>Impor data lama</h3><p class="small muted">Pilih file data (.json), misalnya data Desember 2026. Catatan yang sudah ada tidak digandakan.</p>
       <label class="btn ghost filebtn" style="margin-top:10px">Pilih file data<input type="file" accept=".json,application/json" id="f-import"></label><div id="imp-prog"></div></section>`;
 };
@@ -2080,7 +2586,7 @@ async function runImport(file) {
     if (r.month) watchMonth(r.month);
     S.print = null;
     render();
-    openSheet('', `${cone()}<br><div class="stamp">SELESAI</div><p class="muted">${r.added || r.skipped ? `${r.added} kegiatan ditambahkan${r.skipped ? `, ${r.skipped} sudah ada` : ''}. ` : ''}${r.stok || r.masuk || r.diganti ? `${r.stok} barang stok dan ${r.masuk} bahan masuk ditambahkan${r.diganti ? `, ${r.diganti} barang stok diperbarui` : ''}.` : r.added ? '' : r.lalu ? '' : 'Tidak ada data baru, semuanya sudah ada.'}${r.lalu ? ` Rekap bulan lalu untuk ${r.lalu} barang dipasang.` : ''}</p><button class="btn primary" data-act="done">Lihat beranda</button>`, 'party');
+    openSheet('', `${cone()}<br><div class="stamp">SELESAI</div><p class="muted">${r.added || r.skipped ? `${r.added} kegiatan ditambahkan${r.skipped ? `, ${r.skipped} sudah ada` : ''}. ` : ''}${r.stok || r.masuk || r.diganti ? `${r.stok} barang stok dan ${r.masuk} bahan masuk ditambahkan${r.diganti ? `, ${r.diganti} barang stok diperbarui` : ''}.` : r.added ? '' : r.lalu || r.plh ? '' : 'Tidak ada data baru, semuanya sudah ada.'}${r.plh ? `${r.plh} pejabat pengganti dipasang.` : ''}${r.lalu ? ` Rekap bulan lalu untuk ${r.lalu} barang dipasang.` : ''}</p><button class="btn primary" data-act="done">Lihat beranda</button>`, 'party');
     confetti();
   } catch (e) {
     console.error(e);
@@ -2145,14 +2651,14 @@ const fmtFactor = f => { f = +f || 0; if (!f) return ''; if (f < 1 && Math.abs(1
 const stokById = id => S.stok.find(s => s.id === id);
 const stokLabel = s => s ? `${s.nama}${s.ta ? ` · ${s.ta}` : ''}` : '';
 const matOf = (m, u) => S.materials.find(x => x.name === m && x.unit === u);
-function linkOf(m, u) {
-  const x = matOf(m, u);
-  return x && x.stok && stokById(x.stok) ? { stok: x.stok, f: +x.faktor > 0 ? +x.faktor : 1, mat: x } : null;
+function linkOf(m, u, mats = S.materials) {
+  const x = mats.find(y => y.name === m && y.unit === u);
+  return x && x.stok && stokById(x.stok) ? { stok: x.stok, f: +x.faktor > 0 ? +x.faktor : 1, isi: isiPack(x.unit, +x.faktor), mat: x } : null;
 }
 const stokStart = () => S.stok.reduce((a, s) => (s.awalYm && s.awalYm < a ? s.awalYm : a), '9999-99');
 
 // Saldo per barang untuk satu bulan: saldo awal + masuk - keluar (keluar = catatan APBD yang terhubung ke stok).
-async function stokData(ym) {
+async function stokData(ym, load = monthData, mats = S.materials) {
   const first = stokStart(), months = [];
   // Bulan sebelum pencatatan di aplikasi: angka diambil utuh dari rekap Excel (pengaturan lalu: { idBarang: 'bulanPertama|saldo awal|keluar,keluar,…' }),
   // jadi catatan harian lama tidak pernah menggeser saldo awal bulan berjalan.
@@ -2168,23 +2674,34 @@ async function stokData(ym) {
     return { ym, ok: rows.length > 0, first, rows, unlinked: [], hasMasuk: false, kunci: rows.length > 0 };
   }
   if (first <= ym) for (let m = first; m <= ym; m = shiftMonth(m, 1)) months.push(m);
-  const keluar = {}, masukBy = {}, unlinked = new Map();
+  const keluar = {}, pcs = {}, buka = {}, masukBy = {}, unlinked = new Map();
   const add = (map, id, m, q) => { const o = map[id] || (map[id] = {}); o[m] = (o[m] || 0) + q; };
   for (const m of months) {
-    const { jobs } = await monthData(m);
+    const { jobs } = await load(m);
     jobs.forEach(j => {
       if (j.cat !== 'apbd') return;
       j.lines.forEach(l => {
-        const mm = matOf(l.m, l.u);
-        if (mm && (mm.luar === '1' || mm.luar === true)) return;
-        const k = linkOf(l.m, l.u);
-        if (k) return add(keluar, k.stok, m, (+l.q || 0) * k.f);
+        const mm = mats.find(y => y.name === l.m && y.unit === l.u);
+        if (fromAlkal(l) || (mm && (mm.luar === '1' || mm.luar === true))) return;
+        const k = linkOf(l.m, l.u, mats);
+        if (k) return add(k.isi ? pcs : keluar, k.stok, m, (+l.q || 0) * k.f);
         if (m !== ym) return;
-        const key = l.m + '|' + l.u, u = unlinked.get(key) || { m: l.m, u: l.u, q: 0, mat: matOf(l.m, l.u), dates: [] };
+        const key = l.m + '|' + l.u, u = unlinked.get(key) || { m: l.m, u: l.u, q: 0, mat: mm, dates: [] };
         u.q += +l.q || 0; u.dates.push(j.date); unlinked.set(key, u);
       });
     });
   }
+  // Pcs: 1 pack tercatat keluar saat dibuka; sisa pack dipakai dulu oleh catatan berikutnya.
+  Object.keys(pcs).forEach(id => {
+    const st = stokById(id);
+    let cum = 0;
+    months.forEach(m => {
+      if (m < (st.awalYm || first)) return;
+      const next = cum + (pcs[id][m] || 0), opened = Math.ceil(next - 1e-6) - Math.ceil(cum - 1e-6);
+      if (opened) add(keluar, id, m, opened);
+      cum = next; buka[id] = r4(Math.max(0, Math.ceil(cum - 1e-6) - cum));
+    });
+  });
   S.masuk.forEach(x => add(masukBy, x.stok, x.ym, +x.q || 0));
   const rows = S.stok.filter(s => (s.awalYm || first) <= ym).map(s => {
     let awal = +s.awal || 0;
@@ -2194,7 +2711,7 @@ async function stokData(ym) {
       awal += ((masukBy[s.id] || {})[m] || 0) - ((keluar[s.id] || {})[m] || 0);
     }
     const masuk = (masukBy[s.id] || {})[ym] || 0, out = (keluar[s.id] || {})[ym] || 0;
-    return { s, awal: r4(awal), masuk: r4(masuk), keluar: r4(out), akhir: r4(awal + masuk - out) };
+    return { s, awal: r4(awal), masuk: r4(masuk), keluar: r4(out), akhir: r4(awal + masuk - out), terbuka: buka[s.id] || 0 };
   }).sort((a, b) => (a.s.order || 0) - (b.s.order || 0) || a.s.nama.localeCompare(b.s.nama));
   return { ym, ok: months.length > 0, first, rows, unlinked: [...unlinked.values()], hasMasuk: S.masuk.some(x => x.ym === ym) };
 }
@@ -2251,7 +2768,7 @@ function renderStokList() {
   const rows = d.rows.filter(r => (!q || [r.s.nama, r.s.kode, r.s.ta, r.s.spek, masukNote(r.s.id)].join(' ').toLowerCase().includes(q))
     && (f === 'semua' || (f === 'baru' && isNewStok(r)) || (f === 'gerak' && (r.masuk || r.keluar)) || (f === 'ada' && r.akhir > 0) || (f === 'habis' && r.akhir <= 0)));
   el.innerHTML = rows.slice(0, 200).map(r => `<button class="item stok-row ${isNewStok(r) ? 'is-new' : ''}" data-act="stok-item" data-v="${esc(r.s.id)}">
-      <span><strong>${isNewStok(r) ? '<span class="new-tag">BARU</span>' : ''}${esc(r.s.nama)}</strong><span class="small muted">${esc([r.s.kode, r.s.ta].filter(Boolean).join(' · '))}${r.masuk || r.keluar ? ` · awal ${fmtQ4(r.awal)}${r.masuk ? ` <b style="color:var(--ok)">+${fmtQ4(r.masuk)}</b>` : ''}${r.keluar ? ` <b style="color:var(--non)">−${fmtQ4(r.keluar)}</b>` : ''}` : ''}</span>${isNewStok(r) && masukNote(r.s.id) ? `<span class="small muted" style="display:block">${esc(masukNote(r.s.id))}</span>` : ''}</span>
+      <span><strong>${isNewStok(r) ? '<span class="new-tag">BARU</span>' : ''}${esc(r.s.nama)}</strong><span class="small muted">${esc([r.s.kode, r.s.ta].filter(Boolean).join(' · '))}${r.terbuka ? ` · pack terbuka: sisa ${Math.round(r.terbuka * stokIsi(r.s.id))} pcs` : ''}${r.masuk || r.keluar ? ` · awal ${fmtQ4(r.awal)}${r.masuk ? ` <b style="color:var(--ok)">+${fmtQ4(r.masuk)}</b>` : ''}${r.keluar ? ` <b style="color:var(--non)">−${fmtQ4(r.keluar)}</b>` : ''}` : ''}</span>${isNewStok(r) && masukNote(r.s.id) ? `<span class="small muted" style="display:block">${esc(masukNote(r.s.id))}</span>` : ''}</span>
       <span class="qty-end ${r.akhir < 0 ? 'neg' : ''}"><b>${fmtQ4(r.akhir)}</b>${esc(r.s.satuan)}</span></button>`).join('')
     || '<div class="empty"><p>Tidak ada yang cocok.</p></div>';
 }
@@ -2262,7 +2779,7 @@ function openStokItem(id) {
   const line = (k, v) => `<div class="kv"><span class="muted">${k}</span><b>${v}</b></div>`;
   const [y, m] = S.month.split('-').map(Number);
   openSheet(s.nama, `${s.spek ? `<p class="small muted" style="margin-bottom:8px">${esc(s.spek)}</p>` : ''}
-    ${r ? `<div class="summary">${line(`Saldo awal 1 ${MONTHS[m - 1]}`, `${fmtQ4(r.awal)} ${esc(s.satuan)}`)}${line('Masuk', `+${fmtQ4(r.masuk)}`)}${line('Keluar', `−${fmtQ4(r.keluar)}`)}${line(`Saldo akhir ${new Date(y, m, 0).getDate()} ${MONTHS[m - 1]}`, `${fmtQ4(r.akhir)} ${esc(s.satuan)}`)}${line('Harga setelah PPN', 'Rp ' + fmtMoney(s.harga))}${line('Nilai akhir', 'Rp ' + fmtMoney(r.akhir * (+s.harga || 0)))}</div>` : ''}
+    ${r ? `<div class="summary">${line(`Saldo awal 1 ${MONTHS[m - 1]}`, `${fmtQ4(r.awal)} ${esc(s.satuan)}`)}${line('Masuk', `+${fmtQ4(r.masuk)}`)}${line('Keluar', `−${fmtQ4(r.keluar)}`)}${line(`Saldo akhir ${new Date(y, m, 0).getDate()} ${MONTHS[m - 1]}`, `${fmtQ4(r.akhir)} ${esc(s.satuan)}`)}${r.terbuka ? line('Pack terbuka', `sisa ${Math.round(r.terbuka * stokIsi(s.id))} pcs`) : ''}${line('Harga setelah PPN', 'Rp ' + fmtMoney(s.harga))}${line('Nilai akhir', 'Rp ' + fmtMoney(r.akhir * (+s.harga || 0)))}</div>` : ''}
     <p class="small muted">${esc([s.kode && 'Kode ' + s.kode, s.ta, s.kodeBarang].filter(Boolean).join(' · '))}</p>
     <span class="lbl">Bahan di aplikasi yang mengambil dari barang ini</span>
     <p class="small">${mats.length ? mats.map(x => `${esc(x.name)} (1 ${esc(x.unit)} = ${esc(fmtFactor(x.faktor || 1))} ${esc(s.satuan)})`).join('<br>') : '<span class="muted">Belum ada. Hubungkan lewat Atur › Daftar bahan.</span>'}</p>
@@ -2433,7 +2950,7 @@ async function pagePersediaan(doc, used, d, p) {
   }
   const tot = {}; groups.forEach(([k]) => { tot[k] = 0; });
   const lines = j => String(j || '').split('\n');
-  const blocks = [[c.kepala, .17], [c.ketua, .5], [c.pengelola, .83]];
+  const tgl = toISO(next), blocks = [[signerAt('kepala', tgl), .17], [signerAt('ketua', tgl), .5], [signerAt('pengelola', tgl), .83]];
   const tall = Math.max(...blocks.map(([b]) => lines(b.jabatan).length));
   const need = 14 + tall * 4.3 + 26;
   font(doc, fs);
@@ -2527,15 +3044,15 @@ const ACTIONS = {
     if (!m) return;
     const k = pickInfo(m), on = !S.pick || !S.pick.sel.includes(m.id);
     if (!on) return toggleSel(m.id, false);
-    if (k && k.out) return notice(`${esc(m.name)}: stok habis`, `${esc(k.s.nama)} (${esc(k.s.ta || 'tanpa TA')}) tersisa ${fmtQ4(k.left)} ${esc(k.s.satuan)}. Catat bahan masuk dulu, atau pilih bahan lain.`, true);
+    if (k && k.out) return notice(`${esc(m.name)}: stok habis`, `${esc(k.s.nama)} (${esc(k.s.ta || 'tanpa TA')}) tersisa ${fmtStok(k.left, k.s)}. Catat bahan masuk dulu, atau pilih bahan lain.`, true);
     toggleSel(m.id, true);
-    if (k) notice(`Ambil dari ${esc(k.s.ta || 'stok tanpa TA')}`, `${esc(k.s.nama)} · sisa <b>${fmtQ4(k.left)} ${esc(k.s.satuan)}</b>${k.f !== 1 ? ` (1 ${esc(m.unit)} = ${esc(fmtFactor(k.f))} ${esc(k.s.satuan)})` : ''}`);
+    if (k) notice(`Ambil dari ${esc(k.s.ta || 'stok tanpa TA')}`, `${esc(k.s.nama)} · sisa <b>${fmtStok(k.left, k.s)}</b>${k.isi ? ` (1 pack = ${k.isi} pcs)` : k.f !== 1 ? ` (1 ${esc(m.unit)} = ${esc(fmtFactor(k.f))} ${esc(k.s.satuan)})` : ''}`);
   },
   'add-stok-mat': async el => {
     const st = stokById(el.dataset.v);
     if (!st) return;
     const sisa = S.sisa && st.id in S.sisa.map ? S.sisa.map[st.id] : null;
-    if (S.draft.cat === 'apbd' && sisa !== null && sisa <= 1e-9) return notice(`${esc(shortName(st.nama))}: stok habis`, `${esc(st.ta || 'Stok')} tersisa 0 ${esc(st.satuan)}. Catat bahan masuk dulu.`, true);
+    if (S.draft.cat === 'apbd' && !isAlkalMat(st.nama) && sisa !== null && sisa <= 1e-9) return notice(`${esc(shortName(st.nama))}: stok habis`, `${esc(st.ta || 'Stok')} tersisa 0 ${esc(st.satuan)}. Catat bahan masuk dulu.`, true);
     el.disabled = true;
     try {
       // Nama harus unik per satuan: barang bernama sama dari pengadaan lain diberi pembeda.
@@ -2576,7 +3093,7 @@ const ACTIONS = {
   ket: el => {
     const box = el.closest('.line'), l = S.draft.lines.find(x => x.id === box.dataset.line);
     l.ket = l.ket === el.dataset.v ? '' : el.dataset.v;
-    $('.ket', box).value = l.ket; $$('[data-act="ket"]', box).forEach(b => b.setAttribute('aria-pressed', b.dataset.v === l.ket)); touch();
+    $('.ket', box).value = l.ket; $$('[data-act="ket"]', box).forEach(b => b.setAttribute('aria-pressed', b.dataset.v === l.ket)); updateStokHints(); touch();
   },
   tag: el => {
     const p = S.draft.photos.find(x => x.key === el.closest('.photo').dataset.ph), id = el.dataset.v;
@@ -2619,6 +3136,7 @@ const ACTIONS = {
   },
   'api-disconnect': () => confirmSheet('Putuskan sambungan?', 'Data tetap aman di Google Sheet. Untuk memakai lagi, masukkan alamat dan kode lagi.', 'Ya, putuskan', () => { window.backend.disconnect(); location.reload(); }),
   'api-key-save': () => { const k = $('#api-key').value.trim(); if (k.length < 20) return toast('Kode belum lengkap.'); try { localStorage.setItem('catat-bahan-api', JSON.stringify({ url: '', key: k })); } catch (e) { /* abaikan */ } location.reload(); },
+  ...ACTIONS8,
   'masuk-all': () => { S.masukAll = !S.masukAll; renderStok(); },
   'stok-all': () => { S.stokAll = true; renderStok(); },
   'stok-edit': el => editStok(el.dataset.v),
@@ -2671,9 +3189,9 @@ document.addEventListener('input', e => {
   else if (t.id === 'ms-q' || t.id === 'mk-q') renderStokPicker(t.id.slice(0, 2), t.value);
   else if (t.id === 'me-unit' && $('#me-uunit')) $('#me-uunit').textContent = t.value || 'satuan';
   else if (!d) return;
-  else if (t.id === 'f-uraian' || t.id === 'f-lokasi') { d[t.id.slice(2)] = t.value; renderSuggest(); touch(); }
+  else if (t.id === 'f-uraian' || t.id === 'f-lokasi') { d[t.id.slice(2)] = t.value; if (t.id === 'f-uraian') { S.actsOpen = true; S.actGroup = ''; } renderSuggest(); touch(); }
   else if (t.classList.contains('q')) { d.lines.find(l => l.id === t.closest('.line').dataset.line).q = parseQty(t.value); updateStokHints(); touch(); }
-  else if (t.classList.contains('ket')) { const box = t.closest('.line'); d.lines.find(l => l.id === box.dataset.line).ket = t.value; $$('[data-act="ket"]', box).forEach(b => b.setAttribute('aria-pressed', b.dataset.v === t.value)); touch(); }
+  else if (t.classList.contains('ket')) { const box = t.closest('.line'); d.lines.find(l => l.id === box.dataset.line).ket = t.value; $$('[data-act="ket"]', box).forEach(b => b.setAttribute('aria-pressed', b.dataset.v === t.value)); updateStokHints(); touch(); }
   else if (t.classList.contains('cap-in')) { const box = t.closest('.photo'), p = d.photos.find(x => x.key === box.dataset.ph); p.cap = t.value; $('.cap-out', box).textContent = photoCaption(p) || 'belum ada'; touch(); }
 });
 document.addEventListener('change', e => {
@@ -2688,10 +3206,19 @@ document.addEventListener('change', e => {
   else if (/^pr-(form|foto|rekap|harian|masukCol)$/.test(t.id)) { printState()[t.id.slice(3)] = t.checked; updatePrintSummary(); }
   else if (t.id === 'pr-stok') { printState().stok = t.checked; render(); }
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (S.pick) donePick(); else closeSheet(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (closeViewer()) return; if (S.pick) donePick(); else closeSheet(); } });
 
 boot();
-if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+if ('serviceWorker' in navigator) {
+  // Versi baru terpasang: muat ulang sendiri bila tidak ada isian yang sedang dikerjakan.
+  const lama = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!lama) return;
+    if (S.view !== 'catat' && !importing && !S.rapiBusy && !(S.draft && S.draft.dirty && draftHasContent(S.draft))) location.reload();
+    else toast('Versi baru siap. Tutup lalu buka lagi aplikasinya untuk memakainya.');
+  });
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {}));
+}
 })();
 </script>
 </body>

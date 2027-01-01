@@ -1,5 +1,5 @@
 // Tampilan dibuka dari simpanan di HP (cepat), lalu diperbarui diam-diam. Data selalu dari Google.
-const CACHE = 'catat-bahan-2027.01.01-8';
+const CACHE = 'catat-bahan-2027.01.01-10';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

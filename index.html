@@ -1279,6 +1279,7 @@ function renderLines() {
 /* ---------- sisa stok saat mencatat (APBD) ---------- */
 let sisaRun = 0;
 async function refreshSisa() {
+  await pantauRefresh();
   const d = S.draft;
   if (!d || !d.date || !S.stok.length || !S.loaded.stok) { S.sisa = null; return; }
   const run = ++sisaRun, ym = d.date.slice(0, 7);
@@ -1301,6 +1302,7 @@ async function refreshSisa() {
   if ($('#pk-list')) renderPicker(($('#pk-q') || {}).value || '');
 }
 function stokInfo(name, unit, map = S.sisa && S.sisa.map) {
+  if (pantauDraft(name, unit)) return null;
   const m = matOf(name, unit);
   if (!m || m.luar === '1' || m.luar === true) return null;
   const k = linkOf(name, unit);
@@ -1320,6 +1322,7 @@ function updateStokHints() {
     const box = el.querySelector('.stk'), l = d.lines.find(x => x.id === el.dataset.line);
     const k = l && d.cat === 'apbd' && stokInfo(l.m, l.u);
     if (!box) return;
+    if (pantauHint(box, l)) return;
     if (l && fromAlkal(l)) {
       box.hidden = false; box.className = 'stk';
       box.innerHTML = `🚚 <b>Pinjam dari Alkal</b> · tidak memotong stok gudang${d.cat === 'non' && isAlkalMat(l.m) ? '<br>Saat disimpan masuk ke <b>APBD</b>' : ''}`;
@@ -1410,7 +1413,7 @@ function renderPicker(q) {
   const top = new Set(frequent.map(m => m.id));
   const button = (m, i, tile) => {
     const k = pickInfo(m), on = !!S.pick && S.pick.sel.includes(m.id);
-    const sub = k ? `<span class="sub ${k.out ? 'out' : ''}">${k.out ? 'Stok habis' : tile ? `sisa ${fmtStok(k.left, k.s)}` : `${esc(k.s.ta || 'tanpa TA')} · sisa ${fmtStok(k.left, k.s)}`}</span>` : isAlkalMat(m.name) ? '<span class="sub">Pinjam Alkal</span>' : tile ? `<span class="sub">${esc(m.unit)}</span>` : '';
+    const sub = k ? `<span class="sub ${k.out ? 'out' : ''}">${k.out ? 'Stok habis' : tile ? `sisa ${fmtStok(k.left, k.s)}` : `${esc(k.s.ta || 'tanpa TA')} · sisa ${fmtStok(k.left, k.s)}`}</span>` : pantauSub(m) ? pantauSub(m) : isAlkalMat(m.name) ? '<span class="sub">Pinjam Alkal</span>' : tile ? `<span class="sub">${esc(m.unit)}</span>` : '';
     const name = `${k && isNewStok({ s: k.s }) ? '<span class="new-tag">BARU</span>' : ''}${esc(m.name)}`;
     return `<button class="mat" data-act="add-mat" data-v="${esc(m.id)}" aria-pressed="${on}" ${k && k.out ? 'aria-disabled="true"' : ''} ${tile ? `style="--t:${i * .035}s"` : ''}>${tile ? `${matIcon(m.name)}<span>${name}</span>${sub}` : `<span>${name}${sub}</span><span class="muted">${esc(m.unit)}</span>`}</button>`;
   };
@@ -1436,7 +1439,7 @@ function applyPick() {
     const m = S.materials.find(x => x.id === id);
     if (!m) return;
     let line = p && d.lines.find(l => l.m === m.name && l.u === m.unit);
-    if (!line) { line = { id: 'l' + uid(), m: m.name, u: m.unit, q: 1, ket: isAlkalMat(m.name) ? ALKAL : '' }; d.lines.push(line); }
+    if (!line) { line = { id: 'l' + uid(), m: m.name, u: m.unit, q: 1, ket: isAlkalMat(m.name) ? ALKAL : '' }; d.lines.push(line); jadiPcs(line); }
     if (!ids.includes(line.id)) ids.push(line.id);
   });
   if (p) p.lines = ids;
@@ -1650,7 +1653,7 @@ function unitChips(l) {
   const same = S.materials.filter(m => m.name === l.m && m.stok);
   const pcs = same.find(m => isPcs(m.unit));
   const list = pcs ? same.filter(m => m.stok === pcs.stok) : [];
-  if (list.length < 2) return '';
+  if (list.length < 2) return pcsIsi(matOf(l.m, l.u)) ? `<div class="unit-row"><button class="chip" data-act="to-pcs">Pcs</button><button class="chip" aria-pressed="true">${esc(l.u)}</button></div>` : '';
   return `<div class="unit-row">${list.sort((a, b) => isPcs(b.unit) - isPcs(a.unit)).map(m => `<button class="chip" data-act="unit" data-v="${esc(m.unit)}" aria-pressed="${m.unit === l.u}">${esc(m.unit)}</button>`).join('')}</div>`;
 }
 function setCat(v) {
@@ -1658,6 +1661,212 @@ function setCat(v) {
   const box = $('.seg[data-seg="cat"]');
   if (box) $$('button', box).forEach((b, i) => { b.setAttribute('aria-pressed', b.dataset.v === v); if (b.dataset.v === v) box.style.setProperty('--i', i); });
   renderLines(); syncPemohon();
+}
+
+
+/* ---------- barang pantauan: di luar rekap stok APBD dan laporan bulanan ---------- */
+const PANTAU = [
+  { k: 'coldmix', nama: 'Coldmix', sat: 'Zak', bahan: 'Coldmix', unit: 'Zak', re: /^(cold ?mix|colmix)$/i, f: { zak: 1, sak: 1 } },
+  { k: 'beton', nama: 'Beton Instan', sat: 'Zak', bahan: 'Beton Instan', unit: 'Zak', re: /^beton instan$/i, f: { zak: 1, sak: 1 } },
+  { k: 'elektroda', nama: 'Elektroda', sat: 'Kg', bahan: 'Elektroda (Kawat Las)', unit: 'Kg', re: /^elektroda \(kawat las\)$/i, f: { kg: 1, pack: 5 } },
+  { k: 'resibon', nama: 'Resibon', sat: 'Keping', bahan: 'Resibon', unit: 'Buah', re: /^resibon$/i, f: { buah: 1, keping: 1, pcs: 1, pack: 20 } }
+];
+const PANTAU_TAG = 'BUKAN BARANG REKAP STOK APBD';
+const ptQ = n => (+n || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 });
+function pantauOf(name, unit, ym) {
+  const c = S.cfg && S.cfg.pantau;
+  if (!c || !ym || ym < c.mulai) return null;
+  const item = PANTAU.find(p => p.re.test(String(name || '').trim()));
+  return item ? { item, f: item.f[String(unit || '').trim().toLowerCase()] || 0 } : null;
+}
+async function pantauHitung(ym, skipId) {
+  const c = S.cfg && S.cfg.pantau;
+  if (!c || ym < c.mulai) return null;
+  const rows = PANTAU.map(p => ({ p, awal: +(c.awal || {})[p.k] || 0, masuk: 0, pakai: 0, akhir: 0 }));
+  const detail = [], lewat = [];
+  for (let m = c.mulai; m <= ym; m = shiftMonth(m, 1)) {
+    if (m === ym) rows.forEach(r => { r.awal = r4(r.awal + r.masuk - r.pakai); r.masuk = 0; r.pakai = 0; });
+    (c.masuk || []).filter(x => x.date.slice(0, 7) === m).forEach(x => { const r = rows.find(y => y.p.k === x.k); if (r) r.masuk = r4(r.masuk + (+x.q || 0)); });
+    const { jobs } = await monthData(m);
+    jobs.forEach(j => {
+      if (j.id === skipId) return;
+      j.lines.forEach(l => {
+        const t = pantauOf(l.m, l.u, m);
+        if (!t || /kas/i.test(l.ket || '')) return;
+        const d = { date: j.date, uraian: j.uraian || '', lokasi: j.lokasi || '', nama: t.item.nama, q: +l.q || 0, u: l.u, k: t.item.k };
+        if (!t.f) { if (m === ym) lewat.push(d); return; }
+        const r = rows.find(y => y.p.k === t.item.k);
+        r.pakai = r4(r.pakai + d.q * t.f);
+        if (m === ym) detail.push({ ...d, q: r4(d.q * t.f), u: t.item.sat });
+      });
+    });
+  }
+  rows.forEach(r => { r.akhir = r4(r.awal + r.masuk - r.pakai); });
+  detail.sort((a, b) => a.date.localeCompare(b.date));
+  return { ym, rows, detail, lewat };
+}
+
+/* sisa saat mengisi catatan harian */
+let ptRun = 0;
+async function pantauRefresh() {
+  const d = S.draft, run = ++ptRun;
+  if (!d || !d.date || !S.cfg || !S.cfg.pantau) { S.pt = null; return; }
+  try {
+    const h = await pantauHitung(d.date.slice(0, 7), d.id);
+    if (run !== ptRun) return;
+    S.pt = h ? Object.fromEntries(h.rows.map(r => [r.p.k, r.akhir])) : null;
+  } catch (e) { console.warn(e); S.pt = null; }
+  updateStokHints();
+  if ($('#pk-list')) renderPicker(($('#pk-q') || {}).value || '');
+}
+const pantauDraft = (name, unit) => S.draft && S.draft.date ? pantauOf(name, unit, S.draft.date.slice(0, 7)) : null;
+function pantauSub(m) {
+  const t = pantauDraft(m.name, m.unit);
+  return t && S.pt ? `<span class="sub">sisa ${ptQ(S.pt[t.item.k])} ${t.item.sat}</span>` : '';
+}
+function pantauHint(box, l) {
+  const t = l && pantauDraft(l.m, l.u);
+  if (!t || !box) return false;
+  box.hidden = false; box.className = 'stk';
+  if (/kas/i.test(l.ket || '')) box.innerHTML = '💵 <b>Uang Kas</b> · tidak memotong barang pantauan';
+  else if (!t.f) box.innerHTML = `⚠️ Satuan ${esc(l.u)} tidak dihitung. Pakai <b>${esc(t.item.unit)}</b>.`;
+  else if (!S.pt) box.hidden = true;
+  else {
+    const same = S.draft.lines.filter(x => { const y = pantauDraft(x.m, x.u); return y && y.item === t.item && !/kas/i.test(x.ket || ''); });
+    const left = r4(S.pt[t.item.k] - same.reduce((n, x) => n + (+x.q || 0) * pantauDraft(x.m, x.u).f, 0));
+    if (left < 0) box.className = 'stk over';
+    box.innerHTML = `📋 <b>${t.item.nama}</b> · barang pantauan, bukan stok APBD<br>Sisa <b>${ptQ(S.pt[t.item.k])} ${t.item.sat}</b> · setelah dicatat <b>${ptQ(left)} ${t.item.sat}</b>`;
+  }
+  return true;
+}
+
+/* halaman Stok */
+let ptShow = 0, ptLast = null;
+async function renderPantau() {
+  const el = $('#pantau-body');
+  if (!el || !S.cfg) return;
+  const run = ++ptShow, c = S.cfg.pantau;
+  const head = `<h3 style="margin-bottom:2px">Barang pantauan</h3><p class="small" style="color:var(--bad);font-weight:700;margin-bottom:8px">${PANTAU_TAG}</p>`;
+  if (!c) { el.innerHTML = `<section class="card">${head}<p class="small muted">Coldmix, beton instan, elektroda, dan resibon. Isi stok awalnya sekali.</p><button class="btn primary wide" data-act="pt-set">Isi stok awal</button></section>`; return; }
+  let h;
+  try { h = await pantauHitung(S.month); } catch (e) { console.warn(e); el.innerHTML = `<section class="card">${head}<p class="small muted">Belum bisa dihitung. Periksa internet.</p></section>`; return; }
+  if (run !== ptShow || !$('#pantau-body')) return;
+  ptLast = h;
+  if (!h) { el.innerHTML = `<section class="card">${head}<p class="small muted">Dihitung mulai ${esc(monthName(c.mulai))}.</p><button class="btn plain wide" data-act="pt-set">Ubah stok awal</button></section>`; return; }
+  const masuk = (c.masuk || []).filter(x => x.date.slice(0, 7) === S.month);
+  el.innerHTML = `<section class="card">${head}
+    ${h.rows.map(r => `<div class="stok-row item" style="cursor:default"><span><strong>${r.p.nama}</strong><span class="small muted">awal ${ptQ(r.awal)}${r.masuk ? ` · masuk +${ptQ(r.masuk)}` : ''} · terpakai ${ptQ(r.pakai)}</span></span><span class="qty-end ${r.akhir < 0 ? 'neg' : ''}"><b>${ptQ(r.akhir)}</b>${r.p.sat}</span></div>`).join('')}
+    ${h.lewat.length ? `<p class="small" style="color:var(--bad);margin-top:8px">${h.lewat.length} baris memakai satuan lain dan belum dihitung: ${esc(h.lewat.slice(0, 3).map(x => `${x.nama} ${ptQ(x.q)} ${x.u} (${longDate(x.date)})`).join(', '))}</p>` : ''}
+    ${masuk.map(x => `<div class="plh-item"><div class="small"><b>+${ptQ(x.q)} ${esc((PANTAU.find(p => p.k === x.k) || {}).nama || '')}</b><br><span class="muted">${esc(longDate(x.date))}${x.ket ? ' · ' + esc(x.ket) : ''}</span></div><button class="icon-btn" data-act="pt-del" data-v="${esc(x.id)}" aria-label="Hapus">${icon('trash', 20)}</button></div>`).join('')}
+    <div class="savebar" style="margin-top:12px"><button class="btn primary" data-act="pt-in">${icon('plus', 20)} Bahan masuk</button><button class="btn plain" data-act="pt-print">${icon('print', 20)} Cetak</button></div>
+    <button class="btn ghost" style="margin-top:8px" data-act="pt-set">Ubah stok awal</button></section>`;
+}
+
+async function pantauPdf(h) {
+  const doc = await newPdf(), [y, m] = h.ym.split('-').map(Number), M = 12, W = 210 - 2 * M;
+  let yy = 16;
+  const row = (cells, widths, bold, fill) => {
+    font(doc, 10, bold);
+    const lines = cells.map((t, i) => doc.splitTextToSize(String(t), widths[i] - 2.4)), hh = Math.max(...lines.map(a => a.length)) * 4.4 + 3;
+    if (yy + hh > 285) { doc.addPage(); yy = 16; }
+    let x = M;
+    widths.forEach((w, i) => {
+      if (fill) { doc.setFillColor(255, 230, 153); doc.rect(x, yy, w, hh, 'F'); }
+      doc.setDrawColor(0); doc.setLineWidth(.2); doc.rect(x, yy, w, hh);
+      font(doc, 10, bold); lines[i].forEach((s, n) => left(doc, s, x + 1.2, yy + 3.7 + n * 4.4));
+      x += w;
+    });
+    yy += hh;
+  };
+  font(doc, 14, true); mid(doc, 'REKAP PEMAKAIAN BARANG PANTAUAN', 105, yy); yy += 6.5;
+  doc.setTextColor(190, 20, 20); font(doc, 12, true); mid(doc, PANTAU_TAG, 105, yy); doc.setTextColor(0, 0, 0); yy += 6;
+  font(doc, 11, false); mid(doc, `${MONTHS[m - 1]} ${y}`, 105, yy); yy += 6;
+  const sw = [10, W - 10 - 18 - 4 * 24, 18, 24, 24, 24, 24];
+  row(['No', 'Barang', 'Satuan', 'Stok awal', 'Masuk', 'Terpakai', 'Sisa'], sw, true, true);
+  h.rows.forEach((r, i) => row([i + 1, r.p.nama, r.p.sat, ptQ(r.awal), ptQ(r.masuk), ptQ(r.pakai), ptQ(r.akhir)], sw));
+  yy += 8; font(doc, 11, true); left(doc, 'Rincian pemakaian', M, yy); yy += 3;
+  const dw = [24, 52, 56, 30, W - 162];
+  row(['Tanggal', 'Kegiatan', 'Lokasi', 'Barang', 'Jumlah'], dw, true, true);
+  h.detail.forEach(d => row([d.date.split('-').reverse().join('/'), d.uraian, d.lokasi, d.nama, `${ptQ(d.q)} ${d.u}`], dw));
+  if (!h.detail.length) row(['-', 'Belum ada pemakaian', '', '', ''], dw);
+  return { blob: doc.output('blob'), name: `Barang-pantauan-${h.ym}.pdf`, pages: doc.getNumberOfPages() };
+}
+
+const ACTIONS9 = {
+  'pt-set': () => {
+    const c = S.cfg.pantau || { mulai: TODAY.slice(0, 7), awal: {} };
+    openSheet('Stok awal barang pantauan', `<p class="small muted">Stok gudang dan Pulogebang dijumlahkan. Tidak masuk laporan bulanan.</p>
+      <label class="lbl" for="pt-mulai">Mulai dihitung dari bulan</label><input type="month" id="pt-mulai" value="${esc(c.mulai)}">
+      ${PANTAU.map(p => `<label class="lbl" for="pt-${p.k}">${p.nama} (${p.sat})</label><input type="text" inputmode="decimal" id="pt-${p.k}" value="${c.awal[p.k] === undefined ? '' : esc(String(c.awal[p.k]).replace('.', ','))}">`).join('')}
+      <button class="btn primary wide" style="margin-top:14px" data-act="pt-save">Simpan</button>`);
+  },
+  'pt-save': async el => {
+    const mulai = $('#pt-mulai').value, awal = {};
+    if (!mulai) return toast('Isi bulan mulainya.');
+    for (const p of PANTAU) {
+      const t = $('#pt-' + p.k).value.trim();
+      if (!t) return toast(`Isi stok ${p.nama}. Ketik 0 bila kosong.`);
+      awal[p.k] = parseQty(t) || 0;
+    }
+    el.disabled = true;
+    try {
+      for (const p of PANTAU) if (!S.materials.some(x => p.re.test(x.name) && x.unit.toLowerCase() === p.unit.toLowerCase())) { const m = await addMaterial(p.bahan, p.unit); if (!S.materials.some(x => x.id === m.id)) S.materials.push(m); }
+    } catch (e) { console.warn(e); }
+    await saveConfig({ pantau: { mulai, awal, masuk: (S.cfg.pantau || {}).masuk || [] } });
+    closeSheet(); refresh(); renderPantau();
+  },
+  'pt-in': () => openSheet('Bahan masuk (pantauan)', `<label class="lbl" for="pt-k">Barang</label><select id="pt-k">${PANTAU.map(p => `<option value="${p.k}">${p.nama} (${p.sat})</option>`).join('')}</select>
+      <label class="lbl" for="pt-date">Tanggal</label><input type="date" id="pt-date" value="${esc(TODAY.slice(0, 7) === S.month ? TODAY : S.month + '-01')}">
+      <label class="lbl" for="pt-q">Jumlah</label><input type="text" inputmode="decimal" id="pt-q">
+      <label class="lbl" for="pt-ket">Keterangan (boleh kosong)</label><input type="text" id="pt-ket">
+      <button class="btn primary wide" style="margin-top:14px" data-act="pt-in-save">Simpan</button>`),
+  'pt-in-save': async el => {
+    const date = $('#pt-date').value, q = parseQty($('#pt-q').value);
+    if (!date) return toast('Isi tanggalnya.');
+    if (!(q > 0)) return toast('Jumlah harus lebih dari 0.');
+    el.disabled = true;
+    const c = S.cfg.pantau;
+    await saveConfig({ pantau: { ...c, masuk: [...(c.masuk || []), { id: uid(), k: $('#pt-k').value, date, q, ket: $('#pt-ket').value.trim() }] } });
+    closeSheet(); renderPantau();
+  },
+  'pt-del': el => {
+    const id = el.dataset.v;
+    confirmSheet('Hapus bahan masuk?', 'Sisa barang pantauan dihitung ulang.', 'Ya, hapus', () => saveConfig({ pantau: { ...S.cfg.pantau, masuk: (S.cfg.pantau.masuk || []).filter(x => x.id !== id) } }).then(() => renderPantau()));
+  },
+  'pt-print': async el => {
+    if (!ptLast) return;
+    el.disabled = true; busy(true);
+    try {
+      ready = await pantauPdf(ptLast);
+      openSheet('PDF siap', `<p class="muted">${ready.pages} halaman</p><button class="btn primary wide" data-act="save-file">Simpan PDF</button>`);
+    } catch (e) { console.error(e); toast('PDF belum jadi. Periksa internet lalu coba lagi.'); }
+    el.disabled = false; busy(false);
+  }
+};
+
+/* ---------- sekrup: harian selalu pcs, laporan tetap pack ---------- */
+function pcsIsi(m) {
+  if (!m || !m.stok || isPcs(m.unit) || (+m.faktor || 1) !== 1) return 0;
+  const st = stokById(m.stok);
+  if (!st) return 0;
+  const x = /per\s*(\d+)\s*(buah|pcs|bh)/i.exec(st.satuan || '');
+  return stokIsi(st.id) || (x ? +x[1] : 0);
+}
+async function jadiPcs(line) {
+  const m = matOf(line.m, line.u), isi = pcsIsi(m);
+  if (!isi) return;
+  const same = S.materials.find(x => x.name === m.name && isPcs(x.unit));
+  if (same && same.stok !== m.stok) return;
+  if (!same) {
+    const data = { name: m.name, unit: 'Pcs', note: '', order: m.order || 0, stok: m.stok, faktor: 1 / isi };
+    try {
+      const ref = S.db.collection('materials').doc();
+      await write(() => ref.set(data));
+      if (!S.materials.some(x => x.name === m.name && isPcs(x.unit))) S.materials.push({ ...data, id: ref.id });
+    } catch (e) { console.warn(e); return toast('Satuan Pcs belum tersimpan. Periksa internet.'); }
+  }
+  line.u = 'Pcs';
+  renderLines(); renderPhotos(); touch();
 }
 
 /* ---------- pejabat pengganti (Plh/Plt) ---------- */
@@ -2537,7 +2746,7 @@ VIEWS.atur = () => {
       ${field('kop1', 'Kop baris 1')}${field('kop2', 'Kop baris 2')}${field('bidang', 'Nama bidang di atas tabel', 2)}${field('judulApbd', 'Judul formulir APBD')}${field('judulNon', 'Judul formulir Non-APBD')}${field('nomor', 'Baris nomor')}${field('judulLampiran', 'Judul lampiran foto')}${field('kota', 'Kota pada tanggal')}${field('skpd', 'Laporan persediaan: baris SKPD', 2)}${field('judulPersediaan', 'Laporan persediaan: judul')}${field('kelompokNo', 'Laporan persediaan: nomor kelompok (mis. IV)')}${field('kelompok', 'Laporan persediaan: nama kelompok (mis. PSUK)')}${save}</details>
     <details class="card"><summary>Logo</summary><div class="row" style="justify-content:space-around">${logo('logoL', 'logo kiri')}${logo('logoR', 'logo kanan')}</div></details>
     ${dataCard()}
-    <section class="card"><h3>Sambungan aplikasi</h3><p class="small muted">Tersambung ke Web App Google Apps Script Anda.</p><button class="btn plain" style="margin-top:10px" data-act="api-disconnect">Putuskan sambungan</button><p class="small muted" style="margin-top:10px">Versi 2027.01.01-8</p></section>
+    <section class="card"><h3>Sambungan aplikasi</h3><p class="small muted">Tersambung ke Web App Google Apps Script Anda.</p><button class="btn plain" style="margin-top:10px" data-act="api-disconnect">Putuskan sambungan</button><p class="small muted" style="margin-top:10px">Versi 2027.01.01-10</p></section>
     <section class="card"><h3>Impor data lama</h3><p class="small muted">Pilih file data (.json), misalnya data Desember 2026. Catatan yang sudah ada tidak digandakan.</p>
       <label class="btn ghost filebtn" style="margin-top:10px">Pilih file data<input type="file" accept=".json,application/json" id="f-import"></label><div id="imp-prog"></div></section>`;
 };
@@ -2682,6 +2891,7 @@ async function stokData(ym, load = monthData, mats = S.materials) {
       if (j.cat !== 'apbd') return;
       j.lines.forEach(l => {
         const mm = mats.find(y => y.name === l.m && y.unit === l.u);
+        if (pantauOf(l.m, l.u, m)) return;
         if (fromAlkal(l) || (mm && (mm.luar === '1' || mm.luar === true))) return;
         const k = linkOf(l.m, l.u, mats);
         if (k) return add(k.isi ? pcs : keluar, k.stok, m, (+l.q || 0) * k.f);
@@ -2718,11 +2928,12 @@ async function stokData(ym, load = monthData, mats = S.materials) {
 
 VIEWS.stok = () => {
   const b = blocked(); if (b) return b;
-  return `<h1 class="page-title">Stok gudang</h1><div id="stok-body"><div class="card empty"><div class="drive">${roller}</div><p>Menghitung stok…</p></div></div>`;
+  return `<h1 class="page-title">Stok gudang</h1><div id="pantau-body"></div><div id="stok-body"><div class="card empty"><div class="drive">${roller}</div><p>Menghitung stok…</p></div></div>`;
 };
 let stokRun = 0, stokLast = null;
 const unlinkedHtml = list => list.map(u => `<button class="item" data-act="${u.mat ? 'mat-edit' : 'tab'}" data-v="${u.mat ? esc(u.mat.id) : 'atur'}"><strong>${esc(u.m)} <span class="muted small">${fmtQ4(u.q)} ${esc(u.u)}</span></strong><span class="small muted">${u.mat ? 'Ketuk untuk memilih barang stoknya' : 'Tidak ada di daftar bahan'}</span></button>`).join('');
 async function renderStok() {
+  renderPantau();
   const el = $('#stok-body');
   if (!el) { if (S.view === 'stok' && S.loaded.jobs) render(); return; }
   if (!S.loaded.stok) return;
@@ -3137,6 +3348,8 @@ const ACTIONS = {
   'api-disconnect': () => confirmSheet('Putuskan sambungan?', 'Data tetap aman di Google Sheet. Untuk memakai lagi, masukkan alamat dan kode lagi.', 'Ya, putuskan', () => { window.backend.disconnect(); location.reload(); }),
   'api-key-save': () => { const k = $('#api-key').value.trim(); if (k.length < 20) return toast('Kode belum lengkap.'); try { localStorage.setItem('catat-bahan-api', JSON.stringify({ url: '', key: k })); } catch (e) { /* abaikan */ } location.reload(); },
   ...ACTIONS8,
+  ...ACTIONS9,
+  'to-pcs': el => { const l = S.draft.lines.find(x => x.id === el.closest('.line').dataset.line); if (l) jadiPcs(l); },
   'masuk-all': () => { S.masukAll = !S.masukAll; renderStok(); },
   'stok-all': () => { S.stokAll = true; renderStok(); },
   'stok-edit': el => editStok(el.dataset.v),
